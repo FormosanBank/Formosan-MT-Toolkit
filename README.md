@@ -97,6 +97,11 @@ Production builds fail unless all of these conditions hold:
 - every fetched repository, XML file, and extracted row is accounted for;
 - existing nonempty `kindOf="standard"` tiers are preserved;
 - model text comes from the separate, versioned `formosan-mt` namespace;
+- FORM variants (`ver="alt"` or the older `kindOf="alternate"`) are never used
+  as model text. The base standard FORM is used, or the base original FORM when
+  there is no standard;
+- a unit with no identifiable source FORM, duplicate FORM tiers, or stray
+  untyped text is quarantined and logged instead of stopping the build;
 - malformed, missing, rejected, quarantined, and deduplicated rows are logged;
 - sentence-internal `<W>` annotations, explicit interlinear gloss targets, and
   detected morphological gloss structures are excluded from model corpora;
@@ -220,6 +225,8 @@ Run `python scripts/check_public_release.py` before publishing. The full policy
 is in [Public Data Policy](docs/DATA_POLICY.md).
 
 ## Development
+
+The supported Python version is 3.13, for builds and CI.
 
 ```bash
 pip install -r requirements-dev.txt
