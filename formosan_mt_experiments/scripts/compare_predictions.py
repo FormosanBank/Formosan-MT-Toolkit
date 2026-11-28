@@ -4,12 +4,14 @@
 Both inputs are ``predictions.csv`` files written by ``evaluate_directional.py``
 for the same corpus and direction. The report gives each metric's difference,
 its confidence interval, and a paired bootstrap p-value for the pooled corpus,
-the macro average over languages, and every language.
+the macro average over languages, and every language. It also labels the size
+of each headline difference and warns about small test slices.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
@@ -20,6 +22,15 @@ from mt_metrics import (
     paired_bootstrap_comparison,
     sentence_statistics,
 )
+
+HEADLINE_METRIC = METRIC_NAMES[0]
+# Kocmi et al. 2024, "Navigating the Metrics Maze: Reconciling Score Magnitudes
+# and Accuracies": over 6,530 system pairs, chrF needs a difference of about
+# 1.6 for 80% agreement with human rankings and about 3.1 for 90%. They measured
+# chrF; the rounded bounds below apply it to chrF++.
+NOISE_BELOW = 1.0
+LARGE_ABOVE = 3.0
+MIN_SEGMENTS = 500
 
 REQUIRED_COLUMNS = ["row_id", "lang_code", "direction", "ref", "hyp_default"]
 
@@ -49,6 +60,23 @@ def paired_predictions(baseline_path: Path, system_path: Path) -> tuple[pd.DataF
     return baseline, system
 
 
+def delta_label(delta: float, lower: float, upper: float) -> str:
+    """Say whether a headline difference is noise, incremental, or large."""
+    if lower <= 0.0 <= upper or abs(delta) < NOISE_BELOW:
+        return "noise"
+    return "large" if abs(delta) > LARGE_ABOVE else "incremental"
+
+
+def add_delta_labels(report: dict, languages: list[str]) -> None:
+    """Label every scope in place and list the slices too small to trust."""
+    for values in (report["metrics"], report["macro"], *report["by_stratum"].values()):
+        metric = values[HEADLINE_METRIC]
+        metric["label"] = delta_label(metric["delta"], metric["delta_lower"], metric["delta_upper"])
+    segments = Counter(languages)
+    report["segments_by_stratum"] = dict(sorted(segments.items()))
+    report["small_slices"] = sorted(name for name, count in segments.items() if count < MIN_SEGMENTS)
+
+
 def format_report(report: dict) -> str:
     def row(label: str, values: dict) -> str:
         cells = []
@@ -59,11 +87,13 @@ def format_report(report: dict) -> str:
                 f"{metric['delta']:+.2f} [{metric['delta_lower']:+.2f}, {metric['delta_upper']:+.2f}] "
                 f"p={metric['p_value']:.3f}{marker}"
             )
+        cells.append(values[HEADLINE_METRIC]["label"])
         return f"| {label} | " + " | ".join(cells) + " |"
 
     lines = [
-        "| Scope | " + " | ".join(f"{name} delta [95% CI]" for name in METRIC_NAMES) + " |",
-        "|---|" + "---|" * len(METRIC_NAMES),
+        "| Scope | " + " | ".join(f"{name} delta [95% CI]" for name in METRIC_NAMES)
+        + f" | {HEADLINE_METRIC} change |",
+        "|---|" + "---|" * (len(METRIC_NAMES) + 1),
         row("All test rows", report["metrics"]),
         row("Macro average over languages", report["macro"]),
         *(row(f"`{language}`", values) for language, values in report["by_stratum"].items()),
@@ -106,9 +136,13 @@ def main() -> None:
             seed=args.seed,
         ),
     }
+    add_delta_labels(report, baseline["lang_code"].tolist())
     print(f"Delta is system minus baseline over {report['sentences']:,} sentences. Lower TER is better.")
     print(format_report(report))
     print("* p < 0.05, paired bootstrap")
+    if report["small_slices"]:
+        slices = ", ".join(f"{name} ({report['segments_by_stratum'][name]})" for name in report["small_slices"])
+        print(f"Warning: fewer than {MIN_SEGMENTS} segments, so treat these results with caution: {slices}")
     if args.output_json:
         write_json(args.output_json, report)
         print(f"comparison: {args.output_json}")

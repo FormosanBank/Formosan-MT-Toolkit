@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from compare_predictions import format_report, paired_predictions
+from compare_predictions import add_delta_labels, delta_label, format_report, paired_predictions
 from evaluate_directional import group_scores, score_predictions
 from mt_metrics import (
     METRIC_NAMES,
@@ -44,6 +44,13 @@ class SentenceStatisticsTests(unittest.TestCase):
             BLEU(tokenize="13a", effective_order=True).corpus_score(hypotheses, [references]).score,
         )
         self.assertAlmostEqual(metrics["chrF2"], CHRF().corpus_score(hypotheses, [references]).score)
+        self.assertAlmostEqual(
+            metrics["chrF++"],
+            CHRF(word_order=2).corpus_score(hypotheses, [references]).score,
+            delta=1e-6,
+        )
+        self.assertNotAlmostEqual(metrics["chrF++"], metrics["chrF2"], places=2)
+        self.assertEqual(METRIC_NAMES[0], "chrF++")
         self.assertAlmostEqual(metrics["TER"], TER(normalized=True).corpus_score(hypotheses, [references]).score)
 
     def test_chinese_scores_use_character_tokenization(self) -> None:
@@ -195,6 +202,7 @@ class BootstrapTests(unittest.TestCase):
         )
         self.assertEqual(better["sentences"], 400)
         for view in (better["metrics"], better["macro"], better["by_stratum"]["tay"]):
+            self.assertGreater(view["chrF++"]["delta_lower"], 0)
             self.assertGreater(view["BLEU"]["delta"], 0)
             self.assertGreater(view["BLEU"]["delta_lower"], 0)
             self.assertLess(view["TER"]["delta_upper"], 0)
@@ -273,6 +281,14 @@ class PredictionComparisonTests(unittest.TestCase):
                     self.write_predictions(directory, "b.csv", ["one two", "changed reference"]),
                 )
 
+    def test_delta_labels_need_both_significance_and_size(self) -> None:
+        self.assertEqual(delta_label(5.0, -0.1, 9.0), "noise")
+        self.assertEqual(delta_label(0.9, 0.5, 1.3), "noise")
+        self.assertEqual(delta_label(1.0, 0.5, 1.5), "incremental")
+        self.assertEqual(delta_label(-2.0, -3.0, -1.0), "incremental")
+        self.assertEqual(delta_label(3.0, 2.0, 4.0), "incremental")
+        self.assertEqual(delta_label(-3.1, -4.0, -2.0), "large")
+
     def test_report_marks_significant_differences(self) -> None:
         _, references, languages = synthetic_corpus(200, 0.0, seed=8)
         weak, _, _ = synthetic_corpus(200, 0.5, seed=8)
@@ -283,7 +299,12 @@ class PredictionComparisonTests(unittest.TestCase):
             samples=100,
             seed=1,
         )
+        add_delta_labels(report, languages)
         table = format_report(report)
+        self.assertIn("| chrF++ change |", table)
+        self.assertTrue(table.splitlines()[2].endswith("| large |"))
+        self.assertEqual(report["segments_by_stratum"], {"ami": 67, "bnn": 66, "tay": 67})
+        self.assertEqual(report["small_slices"], ["ami", "bnn", "tay"])
         self.assertIn("| All test rows |", table)
         self.assertIn("| Macro average over languages |", table)
         self.assertIn("| `tay` |", table)

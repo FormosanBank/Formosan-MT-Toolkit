@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Corpus MT metrics built on per-sentence sufficient statistics.
 
-BLEU, chrF2, and TER are corpus-level functions of per-sentence counts.
+chrF++, BLEU, chrF2, and TER are corpus-level functions of per-sentence counts.
 Extracting those counts once lets every slice, bootstrap resample, and paired
 system comparison sum rows instead of scoring the text again.
 """
@@ -14,7 +14,8 @@ from dataclasses import dataclass
 import numpy as np
 from sacrebleu.metrics import BLEU, CHRF, TER
 
-METRIC_NAMES = ("BLEU", "chrF2", "TER")
+# The first metric is the headline in reports and comparisons.
+METRIC_NAMES = ("chrF++", "BLEU", "chrF2", "TER")
 CONFIDENCE = 0.95
 # Bounds one block of bootstrap resample counts to about 32 MB.
 RESAMPLE_BLOCK_CELLS = 4_000_000
@@ -29,8 +30,9 @@ def bleu_tokenizer_for(direction: str) -> str:
 class SentenceStatistics:
     """Sufficient statistics and diagnostics for one hypothesis set.
 
-    ``counts`` holds one row per sentence with the BLEU, chrF2, and TER count
-    columns side by side. Summing rows gives the counts of any subcorpus.
+    ``counts`` holds one row per sentence with the chrF++, BLEU, and TER count
+    columns side by side. chrF2 reads the character n-gram columns of chrF++.
+    Summing rows gives the counts of any subcorpus.
     """
 
     counts: np.ndarray
@@ -96,6 +98,7 @@ def sentence_statistics(
     hyps = [str(text).strip() for text in hypotheses]
     refs = [str(text).strip() for text in references]
     metrics = {
+        "chrF++": CHRF(word_order=2),
         "BLEU": BLEU(tokenize=bleu_tokenize, effective_order=True, lowercase=lowercase),
         "chrF2": CHRF(),
         "TER": TER(
@@ -104,14 +107,22 @@ def sentence_statistics(
             case_sensitive=not lowercase,
         ),
     }
-    blocks = [
-        np.asarray(metric._extract_corpus_statistics(hyps, [refs]), dtype=np.float64) for metric in metrics.values()
-    ]
+    blocks: list[np.ndarray] = []
     columns: dict[str, slice] = {}
     offset = 0
-    for name, block in zip(metrics, blocks, strict=True):
+    for name, metric in metrics.items():
+        if name == "chrF2":
+            continue
+        block = np.asarray(metric._extract_corpus_statistics(hyps, [refs]), dtype=np.float64)
+        blocks.append(block)
         columns[name] = slice(offset, offset + block.shape[1])
         offset += block.shape[1]
+    # chrF++ stores (hyp, ref, match) counts for each character order first and
+    # each word order after, so its leading columns are exactly chrF2's counts.
+    chrf_start = columns["chrF++"].start
+    columns["chrF2"] = slice(chrf_start, chrf_start + 3 * metrics["chrF2"].order)
+    # sacreBLEU sets this while extracting, and the signature needs it.
+    metrics["chrF2"].num_refs = metrics["chrF++"].num_refs
     source_copy = None
     if sources is not None:
         source_copy = np.array(
