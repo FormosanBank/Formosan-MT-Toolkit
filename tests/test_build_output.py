@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import sys
@@ -14,7 +15,7 @@ from build_output import (
     format_rule_summary,
     run_logged,
 )
-from summarize_build import load_build, summarize
+from summarize_build import load_build, summarize, summarize_overlap
 
 
 class LoggedCommandTests(unittest.TestCase):
@@ -212,6 +213,40 @@ class BuildSummaryTests(unittest.TestCase):
             summary = summarize(new, old, sources=False)
         self.assertIn("`resplit/public_no_bible`: built", summary)
         self.assertIn("against `august/public_no_bible`: built", summary)
+
+    def write_pairs(self, root: Path, rows: list[tuple[str, str, str, str]]) -> None:
+        directory = root / "pivot_corpora_final"
+        directory.mkdir()
+        for title, short in (("english", "en"), ("chinese", "zh")):
+            with (directory / f"big_corpus_{short}_in_domain_hard.csv").open(
+                "w", encoding="utf-8", newline=""
+            ) as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["lang_code", "formosan_sentence", f"{title}_sentence", "pivot_origin"])
+                writer.writerows(rows)
+
+    def test_overlap_counts_normalized_human_pairs_by_language(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            private = self.write_build(Path(tmp) / "private", ami_human=1, sources={"ePark": 1})
+            public = self.write_build(Path(tmp) / "public", ami_human=2, sources={"ePark": 2})
+            self.write_pairs(
+                private,
+                [("ami", "Maolah  kako", "I like it", "original"), ("tay", "x", "y", "synthetic")],
+            )
+            self.write_pairs(
+                public,
+                [
+                    ("ami", "maolah kako", "I LIKE IT", "original"),
+                    ("ami", "maolah kako", "Another reading", "original"),
+                    ("tay", "x", "y", "original"),
+                    ("tay", "synthetic", "row", "synthetic"),
+                ],
+            )
+            overlap = summarize_overlap(load_build(private), load_build(public))
+        self.assertIn("Human pairs of `public` found in `private`", overlap)
+        self.assertEqual(overlap.count("| `ami` | 2 | 1 | 50.0% |"), 2)
+        self.assertEqual(overlap.count("| `tay` | 1 | 0 | 0.0% |"), 2)
+        self.assertEqual(overlap.count("| **Total** | 3 | 1 | 33.3% |"), 2)
 
     def test_incomplete_builds_are_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

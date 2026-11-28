@@ -147,7 +147,15 @@ python scripts/local/summarize_build.py corpus_builds/public_no_bible \
   --compare /backups/public_no_bible_previous --sources
 ```
 
-Each table lists human pairs, synthetic rows, lexical rows, evaluation-eligible
+Add `--overlap-with` to see how many of another build's human pairs this build
+also contains, by language:
+
+```bash
+python scripts/local/summarize_build.py corpus_builds/private_no_bible \
+  --overlap-with corpus_builds/public_no_bible
+```
+
+Each size table lists human pairs, synthetic rows, lexical rows, evaluation-eligible
 sentences, and the train, validate, and test sizes. `--sources` adds one row
 per source corpus.
 

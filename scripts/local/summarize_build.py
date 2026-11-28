@@ -7,6 +7,10 @@ always describe exactly what the release gates checked.
     python scripts/local/summarize_build.py corpus_builds/public_no_bible
     python scripts/local/summarize_build.py corpus_builds/public_no_bible \\
         --compare /backups/public_no_bible_august --sources
+    python scripts/local/summarize_build.py corpus_builds/private_no_bible \\
+        --overlap-with corpus_builds/public_no_bible
+
+``--overlap-with`` is the exception: it reads the final corpus rows.
 """
 
 from __future__ import annotations
@@ -14,6 +18,9 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+
+import pandas as pd
+from corpus_quality import exact_key
 
 TARGETS = (("English", "en"), ("Chinese", "zh"))
 LANGUAGE_COLUMNS = (
@@ -163,10 +170,66 @@ def summarize(build: dict, baseline: dict | None, *, sources: bool) -> str:
     return "\n\n".join(sections)
 
 
+def human_pairs(root: Path, title: str, short: str) -> dict[str, set[tuple[str, str]]]:
+    """Read one build's final human pairs by language, keyed like deduplication."""
+    path = root / "pivot_corpora_final" / f"big_corpus_{short}_in_domain_hard.csv"
+    target_column = f"{title.lower()}_sentence"
+    columns = ["lang_code", "formosan_sentence", target_column, "pivot_origin"]
+    try:
+        frame = pd.read_csv(path, usecols=columns, dtype=str, keep_default_na=False)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot read final corpus {path}: {exc}") from exc
+    frame = frame[frame["pivot_origin"].eq("original")]
+    pairs: dict[str, set[tuple[str, str]]] = {}
+    for language, source, target in zip(
+        frame["lang_code"], frame["formosan_sentence"], frame[target_column], strict=True
+    ):
+        pairs.setdefault(language, set()).add((exact_key(source), exact_key(target)))
+    return pairs
+
+
+def overlap_table(
+    current: dict[str, set[tuple[str, str]]],
+    other: dict[str, set[tuple[str, str]]],
+) -> str:
+    """Show how many of the other build's pairs this build also has."""
+
+    def line(name: str, found: int, total: int) -> str:
+        share = f"{found / total:.1%}" if total else "n/a"
+        return f"| {name} | {total:,} | {found:,} | {share} |"
+
+    lines = ["| Language | Other build's pairs | Found here | Share |", "|---|---:|---:|---:|"]
+    counts = {language: (len(pairs & current.get(language, set())), len(pairs)) for language, pairs in other.items()}
+    lines += [line(f"`{language}`", *counts[language]) for language in sorted(counts)]
+    lines.append(
+        line("**Total**", sum(found for found, _ in counts.values()), sum(total for _, total in counts.values()))
+    )
+    return "\n".join(lines)
+
+
+def summarize_overlap(build: dict, other: dict) -> str:
+    label, other_label = build_labels(build, other)
+    sections = [f"Human pairs of `{other_label}` found in `{label}`"]
+    for title, short in TARGETS:
+        sections.append(
+            f"## {title} overlap\n\n"
+            + overlap_table(
+                human_pairs(build["root"], title, short),
+                human_pairs(other["root"], title, short),
+            )
+        )
+    return "\n\n".join(sections)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("build_root", type=Path)
     parser.add_argument("--compare", type=Path, help="Earlier build root to show changes against.")
+    parser.add_argument(
+        "--overlap-with",
+        type=Path,
+        help="Also report how many of this build's human pairs appear in build_root.",
+    )
     parser.add_argument("--sources", action="store_true", help="Also list every source corpus.")
     return parser.parse_args()
 
@@ -176,6 +239,9 @@ def main() -> None:
     build = load_build(args.build_root.expanduser().resolve())
     baseline = load_build(args.compare.expanduser().resolve()) if args.compare else None
     print(summarize(build, baseline, sources=args.sources))
+    if args.overlap_with:
+        print()
+        print(summarize_overlap(build, load_build(args.overlap_with.expanduser().resolve())))
 
 
 if __name__ == "__main__":
