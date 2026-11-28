@@ -79,11 +79,8 @@ def tag_transform_sources(
                 for form in primary_forms
                 if not (form.get("kindOf") or "").strip()
             ]
-            if len(originals) > 1 or len(standards) > 1 or len(untyped) > 1:
-                raise SystemExit(
-                    f"Duplicate or ambiguous FORM tiers at "
-                    f"{relative}:{element.tag}:{element.get('id', '')}"
-                )
+            # Ambiguous tiers are tagged here so that quarantine can account
+            # for the unit; quarantine_ambiguous_forms removes it next.
             original = originals[0] if originals else None
             provided_standard = standards[0] if standards else None
             untyped_form = untyped[0] if untyped else None

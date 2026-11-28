@@ -10,6 +10,8 @@ from pathlib import Path
 
 PROVENANCE_ATTR = "_mt_toolkit_transform_id"
 ZERO_WIDTH_CHARACTERS = frozenset("\u200b\u200c\u200d\ufeff")
+UNIT_TAGS = frozenset({"S", "W", "M"})
+QUARANTINE_DETAIL_LIMIT = 200
 
 
 def _direct_content(
@@ -127,10 +129,105 @@ def _standard_form(element: ET.Element) -> ET.Element | None:
     )
 
 
+def _form_tier_defect(element: ET.Element) -> str | None:
+    """Name the reason a unit's source tier cannot be chosen, if there is one."""
+    forms = base_forms(element)
+    kinds = Counter(
+        (form.get("kindOf") or "").strip().lower() for form in forms
+    )
+    if kinds["original"] > 1 or kinds["standard"] > 1:
+        return "duplicate_form_tier"
+    if kinds["original"] or kinds["standard"]:
+        return "duplicate_form_tier" if kinds[""] > 1 else None
+    if forms and kinds[""] != 1:
+        return "no_original_form"
+    return None
+
+
+def _quarantine_unit(
+    root: ET.Element,
+    element: ET.Element,
+    *,
+    reason: str,
+    detail: str,
+    relative: str,
+    repairs: list[dict[str, object]],
+    dispositions: dict[str, str],
+) -> set[ET.Element]:
+    """Remove one unit with its nested units and record why.
+
+    Text after the unit belongs to its parent, so it is kept there for the
+    parent's own content check.
+    """
+    parent = next(node for node in root.iter() if element in list(node))
+    position = list(parent).index(element)
+    if element.tail:
+        if position:
+            previous = parent[position - 1]
+            previous.tail = (previous.tail or "") + element.tail
+        else:
+            parent.text = (parent.text or "") + element.tail
+    parent.remove(element)
+
+    removed = {unit for unit in element.iter() if unit.tag in UNIT_TAGS}
+    for unit in removed:
+        token = unit.get(PROVENANCE_ATTR, "")
+        if token:
+            dispositions[token] = f"quarantined_{reason}"
+    repairs.append(
+        {
+            "repair": f"quarantine_{reason}",
+            "xml_path": relative,
+            "element_tag": element.tag,
+            "xml_id": element.get("id", ""),
+            "transform_id": element.get(PROVENANCE_ATTR, ""),
+            "units_removed": len(removed),
+            "content": detail[:QUARANTINE_DETAIL_LIMIT],
+        }
+    )
+    return removed
+
+
+def quarantine_ambiguous_forms(
+    corpus_dir: Path,
+) -> tuple[list[dict[str, object]], dict[str, str]]:
+    """Remove units whose source FORM tier cannot be identified."""
+    repairs: list[dict[str, object]] = []
+    dispositions: dict[str, str] = {}
+    for xml_file in sorted(corpus_dir.rglob("*.xml")):
+        tree = ET.parse(xml_file)
+        root = tree.getroot()
+        relative = str(xml_file.relative_to(corpus_dir))
+        removed: set[ET.Element] = set()
+        for element in list(root.iter()):
+            if element.tag not in UNIT_TAGS or element in removed:
+                continue
+            reason = _form_tier_defect(element)
+            if reason is None:
+                continue
+            detail = " | ".join(
+                f"{form.get('kindOf') or 'untyped'}: "
+                f"{''.join(form.itertext()).strip()}"
+                for form in base_forms(element)
+            )
+            removed |= _quarantine_unit(
+                root,
+                element,
+                reason=reason,
+                detail=detail,
+                relative=relative,
+                repairs=repairs,
+                dispositions=dispositions,
+            )
+        if removed:
+            tree.write(xml_file, encoding="utf-8", xml_declaration=True)
+    return repairs, dispositions
+
+
 def repair_mt_xml_structure(
     corpus_dir: Path,
 ) -> tuple[dict[str, int], list[dict[str, object]], dict[str, str]]:
-    """Repair deterministic field defects without deleting XML units."""
+    """Repair deterministic field defects and quarantine unrepairable units."""
     stats: Counter[str] = Counter()
     repairs: list[dict[str, object]] = []
     removal_dispositions: dict[str, str] = {}
@@ -140,6 +237,7 @@ def repair_mt_xml_structure(
         root = tree.getroot()
         relative = str(xml_file.relative_to(corpus_dir))
         changed = False
+        removed: set[ET.Element] = set()
         seen_ids: set[str] = set()
         duplicate_counts: Counter[str] = Counter()
         referenced_ids = {
@@ -150,9 +248,25 @@ def repair_mt_xml_structure(
         }
 
         for element in list(root.iter()):
-            if element.tag not in {"S", "W", "M"}:
+            if element.tag not in UNIT_TAGS or element in removed:
                 continue
-            if element.get(PROVENANCE_ATTR, "") in removal_dispositions:
+            untyped_content = [
+                text.strip()
+                for _, text in _direct_content(element)
+                if not _punctuation_only(text)
+            ]
+            if untyped_content:
+                removed |= _quarantine_unit(
+                    root,
+                    element,
+                    reason="untyped_content",
+                    detail=" | ".join(untyped_content),
+                    relative=relative,
+                    repairs=repairs,
+                    dispositions=removal_dispositions,
+                )
+                stats["untyped_content_units_quarantined"] += 1
+                changed = True
                 continue
             if element.tag == "S" and any(
                 "∅" in "".join(form.itertext())
@@ -218,12 +332,6 @@ def repair_mt_xml_structure(
                 stats["untranscribed_audio_sentences_preserved"] += 1
 
             for owner, text in _direct_content(element):
-                if not _punctuation_only(text):
-                    raise SystemExit(
-                        "Substantive untyped content inside XML unit at "
-                        f"{relative}:{element.tag}:{element.get('id', '')}: "
-                        f"{text.strip()!r}"
-                    )
                 if owner is None:
                     element.text = None
                 else:

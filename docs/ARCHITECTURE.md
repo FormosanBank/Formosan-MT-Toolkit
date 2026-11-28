@@ -74,7 +74,13 @@ to complete missing `TEXT/@dialect` values. It also applies a narrow MT repair
 policy: punctuation-only text outside typed XML fields is removed, and
 unreferenced duplicate IDs are deterministically disambiguated. XML units,
 transcription tiers, and audio metadata are never deleted to satisfy MT
-validation. Boundary whitespace in direct-text `FORM` elements is stripped
+validation, with one exception: a unit whose source text cannot be identified
+is quarantined. That means duplicate `original`, `standard`, or untyped FORM
+tiers, no identifiable original FORM, or substantive text outside typed
+fields. The unit and its nested units are removed from the prepared copy only.
+Each removal is counted by rule, and the unit's text (up to 200 characters) and
+transform ID are recorded. FORMs marked `ver="alt"` are variants and never
+count as tiers. Boundary whitespace in direct-text `FORM` elements is stripped
 without altering internal spacing. Parentheses and slashes
 in W/M forms are preserved because they may encode valid morphological or
 lexical notation; the QC layer reports them only as review diagnostics.
@@ -83,8 +89,8 @@ Null/elision and annotation notation remain in XML and are handled by the
 separate MT standardizer rather than by structural QC.
 Forbidden zero-width characters are removed under `V131`. Validator findings,
 including invalid audio spans, are logged without rewriting the source record
-or aborting corpus construction. Substantive untyped content and referenced
-duplicate IDs remain hard structural failures. All repairs are written to
+or aborting corpus construction. Referenced duplicate IDs remain hard
+structural failures. All repairs are written to
 `_qc_repair_inventory.jsonl`, and validator findings are stored beside the
 cleaned XML rather than in the shared QC checkout.
 
@@ -138,8 +144,11 @@ ambiguous word units continue to filtering and are quarantined there.
 ### 5. MT Filtering
 
 `filter_split_corpus.py` performs conservative NFC, control-character,
-HTML-entity, and whitespace normalization. It does not run English Moses rules
-on Formosan/Chinese, NFKC the model text, or delete parenthetical spans.
+HTML-entity, and whitespace normalization. Kangxi radicals, CJK radical
+supplements, and CJK compatibility ideographs are replaced by their NFKC
+equivalents and counted as `fold_cjk_radicals`. It does not run English Moses
+rules on Formosan/Chinese, NFKC any other model text, or delete parenthetical
+spans.
 Language/script, redaction, identity, markup, repetition, and fertility checks
 quarantine or reject questionable rows. High-confidence alignment failures,
 such as a long Formosan sentence paired with a two- or three-unit heading or
@@ -369,7 +378,7 @@ weights.
 
 `evaluate_directional.py` evaluates the entire human test split. Default
 dialect tags are the headline score; oracle dialect tags are a separate
-diagnostic. Reports include BLEU, chrF2, TER, sacreBLEU signatures,
+diagnostic. Reports lead with chrF++ and include BLEU, chrF2, TER, sacreBLEU signatures,
 exact/empty/length diagnostics, and language/source/dialect/length slices.
 They give both the pooled score and the macro average over languages, each
 with language-stratified bootstrap confidence intervals.

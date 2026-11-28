@@ -219,7 +219,7 @@ setup lines to the cluster environment when needed.
 ## Metrics And Checkpoints
 
 Training logs loss, learning rate, gradient norm, throughput, peak CUDA memory,
-validation loss, perplexity, BLEU, chrF2, TER, exact match, empty-output rate,
+validation loss, perplexity, chrF++, BLEU, chrF2, TER, exact match, empty-output rate,
 output/reference length ratio, and applied metadata-dropout counts. Direction
 and language tags are always retained. Dialect tags fall back to `default` for
 25% of training presentations. Checkpoint selection uses the default dialect
@@ -234,9 +234,13 @@ default metadata. Set `EVAL_CHECKPOINTS="best final"` or
 `METADATA_MODES="default,oracle"` only for a specific ablation.
 
 Predictions are written as soon as generation finishes. Scoring then tokenizes
-each sentence once and keeps its BLEU, chrF2, and TER counts, so every slice
+each sentence once and keeps its chrF++, BLEU, and TER counts, so every slice
 and every bootstrap resample is a sum over rows instead of a new scoring pass.
 A 1,000-sample bootstrap over a full test set takes seconds.
+
+chrF++ (`CHRF(word_order=2)`) is the headline metric because low-resource MT
+work reports it. chrF2 is read from the same counts. Checkpoints are still
+selected on validation chrF2.
 
 Each report contains:
 
@@ -274,6 +278,15 @@ p-value for the pooled corpus, the macro average, and each language. Use it for
 model-size, model-family, and seed comparisons before claiming one system is
 better.
 
+Each chrF++ difference also gets a size label:
+
+- `noise`: the interval includes 0, or the change is under 1 point.
+- `incremental`: the interval excludes 0 and the change is 1 to 3 points.
+- `large`: the interval excludes 0 and the change is over 3 points.
+
+The bounds round the chrF differences that matched human rankings in Kocmi et
+al. 2024. The script also warns about languages with fewer than 500 segments.
+
 ## Component Ownership
 
 | Component | Responsibility |
@@ -286,7 +299,7 @@ better.
 | `milmmt_runtime.py` | MiLMMT prompts, causal loss, and generation. |
 | `train_directional.py` | Sampling, optimization, validation, and resume. |
 | `evaluate_directional.py` | Selected-checkpoint test evaluation. |
-| `mt_metrics.py` | Sentence statistics, BLEU, chrF2, TER, intervals, and paired tests. |
+| `mt_metrics.py` | Sentence statistics, chrF++, BLEU, chrF2, TER, intervals, and paired tests. |
 | `compare_predictions.py` | Paired significance test between two systems. |
 | `bootstrap_predictions.py` | Adds intervals to an existing report. |
 | `publish_huggingface_models.py` | Audited standalone Hub packages. |

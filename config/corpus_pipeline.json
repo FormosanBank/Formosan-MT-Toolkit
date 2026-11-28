@@ -7,11 +7,14 @@
     "qc_revision": "acc3ec9f3137a59b9661e446a750ee1606720394"
   },
   "cleaning": {
-    "profile": "formosan-mt-v3.6",
+    "profile": "formosan-mt-v3.7",
     "unicode_normalization": "NFC",
     "require_standard_form": true,
     "preserve_structural_row_type": true,
     "preserve_xml_units": true,
+    "quarantine_ambiguous_form_tiers": true,
+    "quarantine_untyped_content": true,
+    "fold_cjk_radicals": true,
     "skip_mt_ineligible_units_during_extraction": true,
     "log_validator_findings_without_aborting": true,
     "complete_missing_dialect_with_pinned_qc": true,
