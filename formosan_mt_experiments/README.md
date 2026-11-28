@@ -52,6 +52,28 @@ store thousands of independent records in one XML file.
 The local release pipeline also runs per-language TAME-MT exposure checks in
 both translation directions. Tokenizer/model setup consumes training rows only.
 
+## Optional Held-Out Source Tier
+
+Build `big_corpus_<en|zh>_heldout_source.csv` with:
+
+```bash
+python scripts/build_experiment_splits.py \
+  --input <build>/pivot_corpora_final/big_corpus_en.csv \
+  --output-dir <out> \
+  --target-lang english \
+  --tiers in_domain_hard,heldout_source
+```
+
+The tier withholds whole source corpora per language: at least 100 human
+sentence pairs and at most 15% of the language total, taken in seeded order
+until the withheld total reaches the language test ratio. Withheld sources are
+absent from train and validation; their eligible human sentences form the test
+set. Near-duplicate conflicts with the remaining sources are excluded, and a
+language with no qualifying source is recorded as skipped. The report records
+every chosen source and its size. Validate the tier with
+`validate_experiment.py --heldout-source-report report_heldout_source.json`.
+The default `--tiers in_domain_hard` output does not change.
+
 ## Profiles
 
 Three pinned profiles use the same NLLB corpus, tokenizer, sampling,
