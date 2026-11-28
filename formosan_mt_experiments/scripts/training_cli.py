@@ -24,16 +24,23 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
     defaults = profile["training_defaults"]
 
     parser = argparse.ArgumentParser(parents=[preliminary])
-    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--input", type=Path, required=True, help="English-target corpus, or the only corpus.")
+    parser.add_argument("--input-zh", type=Path, default=None, help="Chinese-target corpus for joint training.")
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--corpus-manifest", type=Path, required=True)
     parser.add_argument("--validation-report", type=Path, required=True)
+    parser.add_argument("--validation-report-zh", type=Path, default=None)
     parser.add_argument("--setup-manifest", type=Path, required=True)
     parser.add_argument("--target-lang", choices=["english", "chinese"], default="english")
     parser.add_argument("--target-col", default=None)
-    parser.add_argument("--direction", choices=direction_choices(), required=True)
+    parser.add_argument(
+        "--direction",
+        choices=[*direction_choices(), "joint"],
+        required=True,
+        help="One direction, or joint for all four directions in one run.",
+    )
     parser.add_argument(
         "--use-tags",
         action=argparse.BooleanOptionalAction,
@@ -172,6 +179,13 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
     args.target_lang = normalize_target_language(args.target_lang, args.target_col)
     args.target_col = args.target_col or target_col_for(args.target_lang)
 
+    if args.direction == "joint":
+        if args.input_zh is None:
+            raise SystemExit("--direction joint requires --input-zh")
+        if args.validation_report_zh is None:
+            raise SystemExit("--direction joint requires --validation-report-zh")
+        args.target_lang = "english"
+        args.target_col = target_col_for("english")
     direction_target = target_language_from_direction(args.direction, args.target_lang)
     if direction_target != args.target_lang:
         raise SystemExit(

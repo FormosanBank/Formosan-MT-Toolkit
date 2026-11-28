@@ -152,28 +152,14 @@ def verify_setup_artifacts(
                 raise SystemExit(f"Setup {section} checksum mismatch for {path}")
 
 
-def build_run_contract(args, profile: dict) -> dict:
-    input_hash = sha256_file(args.input)
-    expected_profile = profile_record(args.profile)
-    corpus_manifest = read_complete_manifest(
-        args.corpus_manifest,
-        "corpus build manifest",
-    )
-    if corpus_manifest.get("pipeline_version") != profile["corpus_pipeline_version"]:
-        raise SystemExit("Corpus pipeline version does not match the recipe")
-    expected_mt_standard = profile["mt_standardization"]
-    if corpus_manifest.get("mt_standardization") != expected_mt_standard:
-        raise SystemExit("Corpus manifest does not match the recipe MT-standard profile")
-    if corpus_manifest.get("pipeline_config", {}).get("sha256") != sha256_file(CORPUS_PIPELINE_CONFIG):
-        raise SystemExit("Corpus manifest does not match the current pipeline configuration")
-    if not manifest_contains_hash(corpus_manifest, input_hash):
-        raise SystemExit("Training CSV checksum is absent from the corpus build manifest")
-    validation = read_complete_manifest(
-        args.validation_report,
-        "corpus validation report",
-    )
-    if validation.get("input_sha256") != input_hash:
-        raise SystemExit("Corpus validation report does not match the training CSV")
+def validate_corpus_report(
+    validation: dict,
+    *,
+    profile: dict,
+    expected_profile: dict,
+    expected_mt_standard: dict,
+) -> None:
+    """Check one corpus validation report against the current recipe."""
     split_validation = validation.get("split_validation", {})
     expected_split_policy = profile["splits"]
     target_language = validation.get("target_language")
@@ -203,6 +189,48 @@ def build_run_contract(args, profile: dict) -> dict:
         key: expected_mt_standard[key] for key in ("id", "sha256")
     }:
         raise SystemExit("Corpus validation does not match the recipe MT-standard profile")
+
+
+def build_run_contract(args, profile: dict) -> dict:
+    joint = str(getattr(args, "direction", "")).strip().lower() == "joint"
+    input_paths = {"english": args.input}
+    validation_paths = {"english": args.validation_report}
+    if joint:
+        if getattr(args, "input_zh", None) is None or getattr(args, "validation_report_zh", None) is None:
+            raise SystemExit("Joint training requires --input-zh and --validation-report-zh")
+        input_paths["chinese"] = args.input_zh
+        validation_paths["chinese"] = args.validation_report_zh
+    input_hashes = {name: sha256_file(path) for name, path in input_paths.items()}
+    expected_profile = profile_record(args.profile)
+    corpus_manifest = read_complete_manifest(
+        args.corpus_manifest,
+        "corpus build manifest",
+    )
+    if corpus_manifest.get("pipeline_version") != profile["corpus_pipeline_version"]:
+        raise SystemExit("Corpus pipeline version does not match the recipe")
+    expected_mt_standard = profile["mt_standardization"]
+    if corpus_manifest.get("mt_standardization") != expected_mt_standard:
+        raise SystemExit("Corpus manifest does not match the recipe MT-standard profile")
+    if corpus_manifest.get("pipeline_config", {}).get("sha256") != sha256_file(CORPUS_PIPELINE_CONFIG):
+        raise SystemExit("Corpus manifest does not match the current pipeline configuration")
+    for input_hash in input_hashes.values():
+        if not manifest_contains_hash(corpus_manifest, input_hash):
+            raise SystemExit("Training CSV checksum is absent from the corpus build manifest")
+    validation_reports = {}
+    for name, path in validation_paths.items():
+        validation = read_complete_manifest(
+            path,
+            "corpus validation report",
+        )
+        if validation.get("input_sha256") != input_hashes[name]:
+            raise SystemExit("Corpus validation report does not match the training CSV")
+        validate_corpus_report(
+            validation,
+            profile=profile,
+            expected_profile=expected_profile,
+            expected_mt_standard=expected_mt_standard,
+        )
+        validation_reports[name] = validation
     setup = read_complete_manifest(
         args.setup_manifest,
         "model setup manifest",
@@ -220,7 +248,8 @@ def build_run_contract(args, profile: dict) -> dict:
         setup_inputs = setup.get("inputs")
         if not isinstance(setup_inputs, list):
             setup_inputs = [setup.get("input", {})]
-        if not any(record.get("sha256") == input_hash for record in setup_inputs if isinstance(record, dict)):
+        known_hashes = set(input_hashes.values())
+        if not any(record.get("sha256") in known_hashes for record in setup_inputs if isinstance(record, dict)):
             raise SystemExit("NLLB setup manifest does not match the training corpus")
     elif setup.get("base_model") != profile["base_model"]:
         raise SystemExit("MiLMMT setup manifest has the wrong base model")
@@ -234,13 +263,15 @@ def build_run_contract(args, profile: dict) -> dict:
         "resume_from",
         "corpus_manifest",
         "validation_report",
+        "input_zh",
+        "validation_report_zh",
         "setup_manifest",
         "profile",
     }
     if not getattr(args, "lexicon_augmentation", False):
         excluded |= {"lexicon_augmentation", "lexicon_augmentation_probability"}
     hyperparameters = {key: value for key, value in vars(args).items() if key not in excluded}
-    return {
+    contract = {
         "schema_version": 3,
         "complete": True,
         "recipe_id": profile["recipe_id"],
@@ -250,7 +281,7 @@ def build_run_contract(args, profile: dict) -> dict:
         "profile": expected_profile,
         "input": {
             "path": str(args.input.resolve()),
-            "sha256": input_hash,
+            "sha256": input_hashes["english"],
         },
         "corpus_manifest": {
             "path": str(args.corpus_manifest.resolve()),
@@ -270,6 +301,22 @@ def build_run_contract(args, profile: dict) -> dict:
             key: str(value) if isinstance(value, Path) else value for key, value in hyperparameters.items()
         },
     }
+    if joint:
+        contract["inputs"] = [
+            {
+                "path": str(input_paths[name].resolve()),
+                "sha256": input_hashes[name],
+            }
+            for name in ("english", "chinese")
+        ]
+        contract["validation_reports"] = {
+            name: {
+                "path": str(validation_paths[name].resolve()),
+                "sha256": sha256_file(validation_paths[name]),
+            }
+            for name in ("english", "chinese")
+        }
+    return contract
 
 
 def write_or_verify_run_contract(

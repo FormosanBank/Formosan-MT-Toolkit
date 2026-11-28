@@ -14,8 +14,10 @@ from mt_common import (
     FORMOSAN_CODES,
     bool_series,
     is_formosan_to_target,
+    language_sampling_probs,
     read_parallel_csv,
     row_type_sampling_probs,
+    target_col_for,
 )
 from mt_metrics import bleu_tokenizer_for, score_translations
 
@@ -195,14 +197,11 @@ def augment_batch_lexicon(
     return output, substitutions
 
 
-def prepare_data(
-    args,
-    tokenizer,
-    runtime=nllb,
-) -> tuple[dict, dict, dict]:
+def _load_training_frame(args, tokenizer, runtime, *, input_path, target_col):
+    """Read and validate one target-language training CSV."""
     df = read_parallel_csv(
-        args.input,
-        target_col=args.target_col,
+        input_path,
+        target_col=target_col,
         columns=["split", "row_id", "row_type", "pivot_origin"],
     )
     if "split" not in df.columns:
@@ -242,62 +241,85 @@ def prepare_data(
             tokenizer,
             mode=args.validation_metadata_mode,
         )
+    if not val["row_type"].astype(str).eq("sentence").all():
+        raise SystemExit("Validation must contain sentence rows only")
+    pivot_origin = val.get(
+        "pivot_origin",
+        pd.Series("original", index=val.index),
+    ).astype(str)
+    return {
+        "df": df,
+        "train": train,
+        "val": val,
+        "pivot_origin": pivot_origin,
+        "training_metadata_fallback": training_metadata_fallback,
+        "validation_metadata_fallback": validation_metadata_fallback,
+        "target_col": target_col,
+    }
+
+
+def _build_direction_units(
+    *,
+    train: pd.DataFrame,
+    val: pd.DataFrame,
+    direction: str,
+    target_col: str,
+    target_lang: str,
+    args,
+    tokenizer,
+    runtime,
+    lexicons: dict[str, BilingualLexicon],
+    joint: bool,
+) -> tuple[dict, dict]:
+    """Build training and validation units for one direction."""
     if args.use_tags and args.validate_tags:
         runtime.ensure_source_prefix_tokens(
             tokenizer,
             train,
-            args.direction,
-            target_lang=args.target_lang,
+            direction,
+            target_lang=target_lang,
             use_tags=args.use_tags,
         )
         runtime.ensure_source_prefix_tokens(
             tokenizer,
             val,
-            args.direction,
-            target_lang=args.target_lang,
+            direction,
+            target_lang=target_lang,
             use_tags=args.use_tags,
         )
-    pivot_origin = val.get(
-        "pivot_origin",
-        pd.Series("original", index=val.index),
-    ).astype(str)
-    if not val["row_type"].astype(str).eq("sentence").all():
-        raise SystemExit("Validation must contain sentence rows only")
-    lexicon_enabled = bool(getattr(args, "lexicon_augmentation", False))
-    lexicons = build_lexicon(train, args.target_col) if lexicon_enabled else {}
-
-    train_by_lang = {}
-    val_by_lang = {}
+    train_units = {}
+    val_units = {}
+    formosan_is_source = is_formosan_to_target(direction)
     for lang in sorted(train["lang_code"].unique()):
         if lang not in FORMOSAN_CODES:
             continue
         train_sub = train[train["lang_code"].eq(lang)].copy()
         val_sub = val[val["lang_code"].eq(lang)].copy()
-        if is_formosan_to_target(args.direction):
+        if formosan_is_source:
             train_sub["src_text"] = train_sub["formosan_sentence"].astype(str)
-            train_sub["tgt_text"] = train_sub[args.target_col].astype(str)
+            train_sub["tgt_text"] = train_sub[target_col].astype(str)
             val_sub["src_text"] = val_sub["formosan_sentence"].astype(str)
-            val_sub["tgt_text"] = val_sub[args.target_col].astype(str)
+            val_sub["tgt_text"] = val_sub[target_col].astype(str)
         else:
-            train_sub["src_text"] = train_sub[args.target_col].astype(str)
+            train_sub["src_text"] = train_sub[target_col].astype(str)
             train_sub["tgt_text"] = train_sub["formosan_sentence"].astype(str)
-            val_sub["src_text"] = val_sub[args.target_col].astype(str)
+            val_sub["src_text"] = val_sub[target_col].astype(str)
             val_sub["tgt_text"] = val_sub["formosan_sentence"].astype(str)
-        source_column = "formosan_sentence" if is_formosan_to_target(args.direction) else args.target_col
+        source_column = "formosan_sentence" if formosan_is_source else target_col
         val_sub["src_text"] = [
             runtime.format_source(
                 row,
                 str(row[source_column]),
-                args.direction,
-                target_lang=args.target_lang,
+                direction,
+                target_lang=target_lang,
                 use_tags=args.use_tags,
             )
             for row in val_sub.to_dict(orient="records")
         ]
         task = runtime.task_spec(
             lang,
-            args.direction,
-            target_lang=args.target_lang,
+            direction,
+            target_lang=target_lang,
         )
         runtime.validate_task(tokenizer, task)
         normalized_train = train_sub.reset_index(drop=True)
@@ -308,20 +330,65 @@ def prepare_data(
             )
         except ValueError as exc:
             raise SystemExit(f"Cannot construct row sampling for {lang}: {exc}") from exc
-        train_by_lang[lang] = {
+        key = f"{direction}:{lang}" if joint else lang
+        train_units[key] = {
             "df": normalized_train,
             "row_sampling_probs": np.asarray(sampling_probs, dtype=np.float64),
             "task": task,
-            "lexicon": lexicons.get(lang) if lexicon_enabled else None,
+            "direction": direction,
+            "target_col": target_col,
+            "target_lang": target_lang,
+            "lexicon": lexicons.get(lang) if lexicons else None,
         }
         if not val_sub.empty:
-            val_by_lang[lang] = {
+            val_units[key] = {
                 "df": val_sub.reset_index(drop=True),
                 "task": task,
+                "direction": direction,
+                "target_lang": target_lang,
             }
+    return train_units, val_units
+
+
+def _row_type_counts(train_units: dict) -> dict:
+    return {
+        key: {
+            str(row_type): int(count)
+            for row_type, count in info["df"]["row_type"].value_counts().sort_index().items()
+        }
+        for key, info in train_units.items()
+    }
+
+
+def _prepare_single_direction(args, tokenizer, runtime) -> tuple[dict, dict, dict]:
+    frame = _load_training_frame(
+        args,
+        tokenizer,
+        runtime,
+        input_path=args.input,
+        target_col=args.target_col,
+    )
+    lexicon_enabled = bool(getattr(args, "lexicon_augmentation", False))
+    lexicons = build_lexicon(frame["train"], args.target_col) if lexicon_enabled else {}
+    train_by_lang, val_by_lang = _build_direction_units(
+        train=frame["train"],
+        val=frame["val"],
+        direction=args.direction,
+        target_col=args.target_col,
+        target_lang=args.target_lang,
+        args=args,
+        tokenizer=tokenizer,
+        runtime=runtime,
+        lexicons=lexicons,
+        joint=False,
+    )
 
     if not train_by_lang:
         raise SystemExit("No supported Formosan languages found in train rows.")
+    df = frame["df"]
+    train = frame["train"]
+    val = frame["val"]
+    pivot_origin = frame["pivot_origin"]
     report = {
         "input_rows": int(len(df)),
         "train_rows": int(len(train)),
@@ -332,21 +399,15 @@ def prepare_data(
         "target_col": args.target_col,
         "use_tags": bool(args.use_tags),
         "standard_rows": int(df["kindOf"].astype(str).str.lower().eq("standard").sum()),
-        "validation_metadata_fallback": validation_metadata_fallback,
+        "validation_metadata_fallback": frame["validation_metadata_fallback"],
         "validation_metadata_mode": args.validation_metadata_mode,
-        "training_metadata_fallback": training_metadata_fallback,
+        "training_metadata_fallback": frame["training_metadata_fallback"],
         "dialect_tag_dropout": float(args.dialect_tag_dropout),
         "row_type_sampling": {
             "sentence_weight": 1.0,
             "lexical_weight": float(args.lexical_row_sampling_weight),
             "basis": "explicit XML row_type within each selected language",
-            "train_by_language": {
-                lang: {
-                    str(row_type): int(count)
-                    for row_type, count in info["df"]["row_type"].value_counts().sort_index().items()
-                }
-                for lang, info in train_by_lang.items()
-            },
+            "train_by_language": _row_type_counts(train_by_lang),
         },
         "synthetic_train_rows": int(
             train.get(
@@ -372,6 +433,144 @@ def prepare_data(
             "pairs_by_language": {lang: len(lexicon.pairs) for lang, lexicon in lexicons.items()},
         }
     return train_by_lang, val_by_lang, report
+
+
+def _prepare_joint_data(args, tokenizer, runtime) -> tuple[dict, dict, dict]:
+    if getattr(args, "input_zh", None) is None:
+        raise SystemExit("Joint training requires --input-zh with the Chinese-target corpus")
+    target_specs = (
+        ("english", args.input, args.target_col),
+        ("chinese", args.input_zh, target_col_for("chinese")),
+    )
+    lexicon_enabled = bool(getattr(args, "lexicon_augmentation", False))
+    frames = {}
+    for target_lang, input_path, target_col in target_specs:
+        frames[target_lang] = _load_training_frame(
+            args,
+            tokenizer,
+            runtime,
+            input_path=input_path,
+            target_col=target_col,
+        )
+    directions_for_target = {
+        "english": ("f2en", "en2f"),
+        "chinese": ("f2zh", "zh2f"),
+    }
+    train_by_lang = {}
+    val_by_lang = {}
+    lexicons_by_target = {}
+    for target_lang, _, target_col in target_specs:
+        frame = frames[target_lang]
+        lexicons = build_lexicon(frame["train"], target_col) if lexicon_enabled else {}
+        lexicons_by_target[target_lang] = lexicons
+        for direction in directions_for_target[target_lang]:
+            train_units, val_units = _build_direction_units(
+                train=frame["train"],
+                val=frame["val"],
+                direction=direction,
+                target_col=target_col,
+                target_lang=target_lang,
+                args=args,
+                tokenizer=tokenizer,
+                runtime=runtime,
+                lexicons=lexicons,
+                joint=True,
+            )
+            train_by_lang.update(train_units)
+            val_by_lang.update(val_units)
+
+    if not train_by_lang:
+        raise SystemExit("No supported Formosan languages found in train rows.")
+    direction_rows = {}
+    for info in train_by_lang.values():
+        direction_rows[info["direction"]] = direction_rows.get(info["direction"], 0) + len(info["df"])
+    alpha = float(getattr(args, "language_sampling_alpha", 0.5))
+    report = {
+        "input_rows": int(sum(len(frame["df"]) for frame in frames.values())),
+        "train_rows": int(sum(len(frame["train"]) for frame in frames.values())),
+        "validate_rows": int(sum(len(frame["val"]) for frame in frames.values())),
+        "direction": "joint",
+        "directions": [direction for target_lang in ("english", "chinese") for direction in directions_for_target[target_lang]],
+        "model_family": runtime.MODEL_FAMILY,
+        "target_lang": "joint",
+        "target_col": None,
+        "target_columns": {target_lang: target_col for target_lang, _, target_col in target_specs},
+        "inputs": {target_lang: str(input_path) for target_lang, input_path, _ in target_specs},
+        "use_tags": bool(args.use_tags),
+        "standard_rows": int(
+            sum(frame["df"]["kindOf"].astype(str).str.lower().eq("standard").sum() for frame in frames.values())
+        ),
+        "validation_metadata_fallback": {
+            target_lang: frame["validation_metadata_fallback"] for target_lang, frame in frames.items()
+        },
+        "validation_metadata_mode": args.validation_metadata_mode,
+        "training_metadata_fallback": {
+            target_lang: frame["training_metadata_fallback"] for target_lang, frame in frames.items()
+        },
+        "dialect_tag_dropout": float(args.dialect_tag_dropout),
+        "row_type_sampling": {
+            "sentence_weight": 1.0,
+            "lexical_weight": float(args.lexical_row_sampling_weight),
+            "basis": "explicit XML row_type within each selected language and direction",
+            "train_by_unit": _row_type_counts(train_by_lang),
+        },
+        "joint_sampling": {
+            "rule": (
+                "direction probability proportional to train_rows^alpha; direction-language unit "
+                "probability within a direction proportional to train_rows^alpha"
+            ),
+            "alpha": alpha,
+            "direction_rows": direction_rows,
+            "direction_probabilities": language_sampling_probs(direction_rows, alpha),
+        },
+        "synthetic_train_rows": int(
+            sum(
+                frame["train"]
+                .get("pivot_origin", pd.Series("original", index=frame["train"].index))
+                .astype(str)
+                .eq("synthetic")
+                .sum()
+                for frame in frames.values()
+            )
+        ),
+        "synthetic_validate_rows": int(
+            sum(frame["pivot_origin"].eq("synthetic").sum() for frame in frames.values())
+        ),
+        "human_validate_rows": int(
+            sum((~frame["pivot_origin"].eq("synthetic")).sum() for frame in frames.values())
+        ),
+        "train_by_unit": {key: int(len(value["df"])) for key, value in train_by_lang.items()},
+        "validate_by_unit": {key: int(len(value["df"])) for key, value in val_by_lang.items()},
+    }
+    if lexicon_enabled:
+        report["lexicon_augmentation"] = {
+            "enabled": True,
+            "seed": int(args.seed),
+            "probability": float(args.lexicon_augmentation_probability),
+            "lexicon_source": "train-split lexeme rows only",
+            "by_target_language": {
+                target_lang: {
+                    "headwords_by_language": {
+                        lang: len(lexicon.entries) for lang, lexicon in lexicons.items()
+                    },
+                    "pairs_by_language": {
+                        lang: len(lexicon.pairs) for lang, lexicon in lexicons.items()
+                    },
+                }
+                for target_lang, lexicons in lexicons_by_target.items()
+            },
+        }
+    return train_by_lang, val_by_lang, report
+
+
+def prepare_data(
+    args,
+    tokenizer,
+    runtime=nllb,
+) -> tuple[dict, dict, dict]:
+    if str(getattr(args, "direction", "")).strip().lower() == "joint":
+        return _prepare_joint_data(args, tokenizer, runtime)
+    return _prepare_single_direction(args, tokenizer, runtime)
 
 
 def encode_batch(
@@ -442,14 +641,20 @@ def training_source_texts(
     *,
     args,
     runtime=nllb,
+    direction: str | None = None,
+    target_col: str | None = None,
+    target_lang: str | None = None,
 ) -> tuple[list[str], dict[str, int]]:
     """Build training inputs with reproducible dialect-tag dropout."""
+    direction = args.direction if direction is None else direction
+    target_col = args.target_col if target_col is None else target_col
+    target_lang = args.target_lang if target_lang is None else target_lang
     if args.use_tags:
         dialect_mask = np.random.random(len(batch)) < args.dialect_tag_dropout
     else:
         dialect_mask = np.zeros(len(batch), dtype=bool)
 
-    source_column = "formosan_sentence" if is_formosan_to_target(args.direction) else args.target_col
+    source_column = "formosan_sentence" if is_formosan_to_target(direction) else target_col
     texts: list[str] = []
     for index, row in enumerate(batch.to_dict(orient="records")):
         if dialect_mask[index]:
@@ -458,8 +663,8 @@ def training_source_texts(
             runtime.format_source(
                 row,
                 str(row[source_column]),
-                args.direction,
-                target_lang=args.target_lang,
+                direction,
+                target_lang=target_lang,
                 use_tags=args.use_tags,
             )
         )
@@ -570,8 +775,12 @@ def evaluate_generation(
     references: list[str] = []
     sources: list[str] = []
     by_language: dict[str, dict] = {}
+    by_direction: dict[str, dict[str, list[str]]] = {}
     bleu_tokenize = bleu_tokenizer_for(args.direction)
+    unit_directions = {str(info.get("direction", args.direction)) for info in val_by_lang.values()}
     for lang, info in sorted(val_by_lang.items()):
+        unit_direction = str(info.get("direction", args.direction))
+        unit_bleu_tokenize = bleu_tokenizer_for(unit_direction)
         df = validation_subset(info["df"], lang, args)
         order = validation_length_order(df)
         sorted_df = df.iloc[order]
@@ -604,22 +813,61 @@ def evaluate_generation(
             lang_hypotheses,
             lang_references,
             sources=lang_sources,
-            bleu_tokenize=bleu_tokenize,
+            bleu_tokenize=unit_bleu_tokenize,
         )
+        direction_rows = by_direction.setdefault(
+            unit_direction,
+            {"hypotheses": [], "references": [], "sources": []},
+        )
+        direction_rows["hypotheses"].extend(lang_hypotheses)
+        direction_rows["references"].extend(lang_references)
+        direction_rows["sources"].extend(lang_sources)
         hypotheses.extend(lang_hypotheses)
         references.extend(lang_references)
         sources.extend(lang_sources)
     if training_use_cache is not None:
         model.config.use_cache = training_use_cache
     model.train()
+    if len(unit_directions) == 1:
+        return {
+            "samples": len(hypotheses),
+            "bleu_tokenize": bleu_tokenize,
+            "global": score_translations(
+                hypotheses,
+                references,
+                sources=sources,
+                bleu_tokenize=bleu_tokenize,
+            ),
+            "by_language": by_language,
+        }
+    by_direction_scores = {
+        direction: {
+            "samples": len(rows["hypotheses"]),
+            **score_translations(
+                rows["hypotheses"],
+                rows["references"],
+                sources=rows["sources"],
+                bleu_tokenize=bleu_tokenizer_for(direction),
+            ),
+        }
+        for direction, rows in sorted(by_direction.items())
+    }
+    metric_keys = [
+        key
+        for key, value in next(iter(by_direction_scores.values())).items()
+        if key != "samples" and isinstance(value, (int, float))
+    ]
     return {
         "samples": len(hypotheses),
-        "bleu_tokenize": bleu_tokenize,
-        "global": score_translations(
-            hypotheses,
-            references,
-            sources=sources,
-            bleu_tokenize=bleu_tokenize,
-        ),
+        "bleu_tokenize": "mixed",
+        "global": {
+            "samples": len(hypotheses),
+            "aggregation": "macro_by_direction",
+            **{
+                key: float(np.mean([scores[key] for scores in by_direction_scores.values()]))
+                for key in metric_keys
+            },
+        },
         "by_language": by_language,
+        "by_direction": by_direction_scores,
     }

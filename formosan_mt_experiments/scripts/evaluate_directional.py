@@ -89,8 +89,10 @@ def validate_evaluation_contract(
         raise SystemExit("Evaluation CSV checksum is absent from corpus manifest")
     if validation.get("input_sha256") != input_hash:
         raise SystemExit("Validation report does not match evaluation CSV")
+    recorded_inputs = run_contract.get("inputs") or [run_contract.get("input", {})]
+    recorded_hashes = {record.get("sha256") for record in recorded_inputs if isinstance(record, dict)}
     if (
-        run_contract.get("input", {}).get("sha256") != input_hash
+        input_hash not in recorded_hashes
         or run_contract.get("recipe_id") != profile["recipe_id"]
         or run_contract.get("model_family") != profile["model_family"]
         or run_contract.get("model_variant") != profile["model_variant"]

@@ -109,15 +109,25 @@ def build_physical_batch(
     langs: list[str],
     probs: np.ndarray,
     pin_memory: bool,
+    directions: list[str] | None = None,
+    direction_probs: np.ndarray | None = None,
+    units_by_direction: dict | None = None,
 ) -> dict:
-    """Preserve language draws while combining chunks into a larger GPU batch."""
+    """Preserve language and direction draws while combining chunks."""
     encoded_chunks = []
     sampled_languages = []
     metadata_dropout = {"dialect": 0}
     substitutions = 0
     chunk_count = args.batch_size // args.language_sampling_chunk_size
     for _ in range(chunk_count):
-        lang = str(np.random.choice(langs, p=probs))
+        if units_by_direction is not None:
+            if directions is None or direction_probs is None:
+                raise ValueError("Direction sampling requires directions and probabilities")
+            direction = str(np.random.choice(directions, p=direction_probs))
+            unit_group = units_by_direction[direction]
+            lang = str(np.random.choice(unit_group["units"], p=unit_group["probs"]))
+        else:
+            lang = str(np.random.choice(langs, p=probs))
         sampled_languages.append(lang)
         info = train_by_lang[lang]
         df = info["df"]
@@ -128,12 +138,15 @@ def build_physical_batch(
             p=info["row_sampling_probs"],
         )
         batch = df.iloc[sampled]
+        unit_direction = info.get("direction", args.direction)
+        unit_target_col = info.get("target_col", args.target_col)
+        unit_target_lang = info.get("target_lang", args.target_lang)
         if getattr(args, "lexicon_augmentation", False) and info.get("lexicon") is not None:
             batch, chunk_substitutions = augment_batch_lexicon(
                 batch,
-                direction=args.direction,
-                target_col=args.target_col,
-                target_lang=args.target_lang,
+                direction=unit_direction,
+                target_col=unit_target_col,
+                target_lang=unit_target_lang,
                 lexicon=info["lexicon"],
                 probability=args.lexicon_augmentation_probability,
             )
@@ -142,6 +155,9 @@ def build_physical_batch(
             batch,
             args=args,
             runtime=runtime,
+            direction=unit_direction,
+            target_col=unit_target_col,
+            target_lang=unit_target_lang,
         )
         for name, count in dropout_counts.items():
             metadata_dropout[name] += count
@@ -174,6 +190,51 @@ def build_physical_batch(
 def build_training_update(**batch_kwargs) -> list[dict]:
     args = batch_kwargs["args"]
     return [build_physical_batch(**batch_kwargs) for _ in range(args.grad_accum_steps)]
+
+
+def build_sampling(train_by_lang: dict, alpha: float, *, joint: bool) -> dict:
+    """Return direction and unit sampling weights for one training run.
+
+    Joint runs draw a direction first, then a direction-language unit, both
+    with probability proportional to their train row count raised to ``alpha``.
+    Single-direction runs keep the existing language draw.
+    """
+    if not joint:
+        counts = {key: len(info["df"]) for key, info in train_by_lang.items()}
+        probabilities = language_sampling_probs(counts, alpha)
+        units = list(probabilities)
+        return {
+            "langs": units,
+            "probs": np.array([probabilities[unit] for unit in units], dtype=np.float64),
+            "directions": None,
+            "direction_probs": None,
+            "units_by_direction": None,
+        }
+    direction_rows = {}
+    for info in train_by_lang.values():
+        direction = info["direction"]
+        direction_rows[direction] = direction_rows.get(direction, 0) + len(info["df"])
+    direction_probabilities = language_sampling_probs(direction_rows, alpha)
+    directions = list(direction_probabilities)
+    units_by_direction = {}
+    for direction in directions:
+        units = [key for key, info in train_by_lang.items() if info["direction"] == direction]
+        counts = {unit: len(train_by_lang[unit]["df"]) for unit in units}
+        probabilities = language_sampling_probs(counts, alpha)
+        units_by_direction[direction] = {
+            "units": list(probabilities),
+            "probs": np.array([probabilities[unit] for unit in units], dtype=np.float64),
+        }
+    return {
+        "langs": [],
+        "probs": np.array([], dtype=np.float64),
+        "directions": directions,
+        "direction_probs": np.array(
+            [direction_probabilities[direction] for direction in directions],
+            dtype=np.float64,
+        ),
+        "units_by_direction": units_by_direction,
+    }
 
 
 def main() -> None:
@@ -234,6 +295,9 @@ def main() -> None:
     write_json(args.output_dir / "data_report.json", data_report)
     write_json(args.output_dir / "validation_sample_manifest.json", validation_sample_manifest(val_by_lang, args))
     serializable_args = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
+    if args.direction != "joint":
+        serializable_args.pop("input_zh", None)
+        serializable_args.pop("validation_report_zh", None)
     if not getattr(args, "lexicon_augmentation", False):
         serializable_args.pop("lexicon_augmentation", None)
         serializable_args.pop("lexicon_augmentation_probability", None)
@@ -282,13 +346,13 @@ def main() -> None:
     amp_dtype = torch.bfloat16 if args.precision == "bf16" else torch.float16
     scaler = GradScaler("cuda", enabled=(args.precision == "fp16" and device.type == "cuda"))
 
-    lang_counts = {lang: len(info["df"]) for lang, info in train_by_lang.items()}
-    lang_probs = language_sampling_probs(
-        lang_counts,
+    sampling = build_sampling(
+        train_by_lang,
         args.language_sampling_alpha,
+        joint=args.direction == "joint",
     )
-    langs = list(lang_probs)
-    probs = np.array([lang_probs[lang] for lang in langs], dtype=np.float64)
+    langs = sampling["langs"]
+    probs = sampling["probs"]
 
     train_log = (args.output_dir / "train_log.jsonl").open("a", encoding="utf-8")
     eval_log = (args.output_dir / "eval_log.jsonl").open("a", encoding="utf-8")
@@ -331,6 +395,9 @@ def main() -> None:
         "langs": langs,
         "probs": probs,
         "pin_memory": pin_memory,
+        "directions": sampling["directions"],
+        "direction_probs": sampling["direction_probs"],
+        "units_by_direction": sampling["units_by_direction"],
     }
     last_lang = None
     last_grad_norm = torch.zeros((), device=device)

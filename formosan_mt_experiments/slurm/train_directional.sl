@@ -82,6 +82,12 @@ train_command=(
   --device cuda
 )
 
+if [[ "${DIRECTION}" == "joint" ]]; then
+  INPUT_ZH="${INPUT_ZH:-${CORPUS_DIR}/big_corpus_zh_${TIER}.csv}"
+  VALIDATION_REPORT_ZH="${VALIDATION_REPORT_ZH:-${CORPUS_DIR}/provenance/validate_zh_${TIER}_runtime.json}"
+  train_command+=(--input-zh "${INPUT_ZH}" --validation-report-zh "${VALIDATION_REPORT_ZH}")
+fi
+
 add_override() {
   local variable="$1"
   local option="$2"
