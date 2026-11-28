@@ -347,6 +347,58 @@ class HeldoutSourceLeakageTests(unittest.TestCase):
         self.assertTrue(validation["ok"], validation)
 
 
+    def test_sentence_copied_into_another_source_is_never_scored(self) -> None:
+        frame = leakage_fixture()
+        source_a = frame.index[frame["row_id"].eq("SourceA-0")][0]
+        source_b = frame.index[frame["row_id"].eq("SourceB-0")][0]
+        for column in ("formosan_sentence", "formosan_mt_standard", "mt_standard_sha256"):
+            frame.loc[source_a, column] = frame.loc[source_b, column]
+        output, excluded, report = build_heldout_source_split(
+            frame,
+            target_col="english_sentence",
+            test_ratio=0.20,
+            seed=42,
+            min_source_human_sentence_pairs=5,
+            max_source_human_sentence_fraction=0.15,
+            min_formosan_tokens=2,
+            min_target_tokens=2,
+            min_combined_tokens=6,
+            min_punctuated_combined_tokens=5,
+            max_eval_units_per_side=384,
+            ngram_threshold=0.95,
+        )
+        self.assertEqual(set(report["withheld_sources"]["ami"]["sources"]), {"SourceB"})
+        self.assertEqual(output.loc[source_a, "split"], "train")
+        self.assertNotIn(source_b, output.index)
+        self.assertEqual(
+            excluded.loc[source_b, "exclusion_reason"],
+            "heldout_source_non_evaluation_row",
+        )
+
+    def test_source_without_test_rows_is_reported_but_an_empty_test_set_fails(self) -> None:
+        frame = heldout_fixture()
+        in_domain, *_ = build_in_domain(frame)
+        output, _, report = build_heldout(in_domain)
+        sources = report["withheld_sources"]["ami"]["sources"]
+        self.assertGreater(len(sources), 1)
+        dropped = sorted(sources)[0]
+
+        def validate(rows: pd.DataFrame) -> dict:
+            return validate_heldout_sources(
+                rows,
+                target_col="english_sentence",
+                withheld_sources=report["withheld_sources"],
+                min_source_human_sentence_pairs=100,
+                max_source_human_sentence_fraction=0.15,
+                ngram_threshold=0.95,
+            )
+
+        partial = validate(output[~output["source"].str.contains(f"/{dropped}/")])
+        self.assertTrue(partial["ok"], partial)
+        self.assertEqual(partial["missing_withheld_sources"], [f"ami/{dropped}"])
+        self.assertFalse(validate(output[~output["split"].eq("test")])["ok"])
+
+
 class HeldoutSourceSkipTests(unittest.TestCase):
     def test_language_without_eligible_source_is_recorded(self) -> None:
         output, _, report = build_heldout_source_split(

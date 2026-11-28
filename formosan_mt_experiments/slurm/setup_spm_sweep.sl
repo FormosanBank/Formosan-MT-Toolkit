@@ -22,7 +22,6 @@ export HF_HOME="${HF_HOME:-${SCRATCH}/.cache/huggingface}"
 export TRANSFORMERS_CACHE="${TRANSFORMERS_CACHE:-${HF_HOME}/hub}"
 mkdir -p "${HF_HOME}" "${TRANSFORMERS_CACHE}"
 TARGET_LANG="${TARGET_LANG:-english}"
-TIER="${TIER:-in_domain_hard}"
 PROFILE="${PROFILE:-${EXP_DIR}/configs/default_experiment.json}"
 case "${TARGET_LANG}" in
   english)
@@ -43,10 +42,10 @@ esac
 PROJECT_DATA="${PROJECT_DATA:-${EXP_DIR}/data/corpora}"
 if [[ -n "${CORPUS_NAME:-}" ]]; then
   CORPUS_DIR="${CORPUS_DIR:-${PROJECT_DATA}/${CORPUS_NAME}}"
-  DEFAULT_INPUT="${CORPUS_DIR}/big_corpus_${FILE_SHORT}_${TIER}.csv"
+  DEFAULT_INPUT="${CORPUS_DIR}/big_corpus_${FILE_SHORT}_in_domain_hard.csv"
 else
   CORPUS_DIR="${CORPUS_DIR:-${PROJECT_DATA}}"
-  DEFAULT_INPUT="${CORPUS_DIR}/splits_${FILE_SHORT}_v1/big_corpus_${FILE_SHORT}_${TIER}.csv"
+  DEFAULT_INPUT="${CORPUS_DIR}/splits_${FILE_SHORT}_v1/big_corpus_${FILE_SHORT}_in_domain_hard.csv"
 fi
 INPUT="${INPUT:-${DEFAULT_INPUT}}"
 OUT_DIR="${OUT_DIR:-${DEFAULT_OUT}}"

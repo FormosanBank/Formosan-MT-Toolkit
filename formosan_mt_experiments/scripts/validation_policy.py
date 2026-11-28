@@ -706,8 +706,9 @@ def validate_heldout_sources(
     The tier trains and validates on the remaining sources and scores the
     withheld sources as test. This check fails when a withheld source reaches
     train or validation, when another source reaches test, when a withheld
-    source falls outside the size bounds, or when leakage survives between
-    splits.
+    source falls outside the size bounds, when sources are withheld but no test
+    rows remain, or when leakage survives between splits. A single withheld
+    source with no eligible test rows is reported but is not a failure.
     """
     target_language = (
         "chinese" if target_col == "chinese_sentence" else "english"
@@ -862,7 +863,7 @@ def validate_heldout_sources(
         and withheld_train_rows == 0
         and withheld_validate_rows == 0
         and non_withheld_test_rows == 0
-        and not missing_withheld_sources
+        and not (withheld_pairs and test.empty)
         and not source_size_violations
         and synthetic_eval_rows == 0
         and mt_ineligible_eval_rows == 0

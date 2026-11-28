@@ -33,12 +33,8 @@ OUTPUT_JSON="${OUTPUT_JSON:-${PROJECT_DATA}/${CORPUS_NAME}/provenance/validate_$
 PROFILE="${PROFILE:-${EXP_DIR}/configs/default_experiment.json}"
 SPLIT_REPORT="${SPLIT_REPORT:-${PROJECT_DATA}/${CORPUS_NAME}/provenance/split_${SHORT}_${TIER}.json}"
 
-HELDOUT_SOURCE_TIER="${HELDOUT_SOURCE_TIER:-heldout_source}"
 SPLIT_REPORT_ARGS=()
-if [[ "${TIER}" == "${HELDOUT_SOURCE_TIER}" ]]; then
-  HELDOUT_REPORT="${HELDOUT_REPORT:-${PROJECT_DATA}/${CORPUS_NAME}/provenance/report_${SHORT}_${TIER}.json}"
-  SPLIT_REPORT_ARGS=(--heldout-source-report "${HELDOUT_REPORT}")
-elif [[ -f "${SPLIT_REPORT}" ]]; then
+if [[ -f "${SPLIT_REPORT}" ]]; then
   SPLIT_REPORT_ARGS=(--split-report "${SPLIT_REPORT}")
 fi
 

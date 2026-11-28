@@ -244,7 +244,10 @@ order until the withheld total reaches the language test ratio. Withheld
 sources leave train and validation; their eligible human sentences become the
 tier's test set. A withheld test row that near-duplicates a validation row is
 excluded, and a training row that near-duplicates a withheld test row is
-excluded with its leakage group. A language with no qualifying source is
+excluded with its leakage group. A sentence with an exact or one-edit copy in
+another source is never used as test. The tier does not run
+the TAME-MT exposure audit, and training does not accept its validation report
+yet. A language with no qualifying source is
 recorded as skipped. The tier writes its own CSV and report, and
 `report_all_tiers.json` records the chosen sources. The default `--tiers`
 value is unchanged, so existing output is byte-identical.

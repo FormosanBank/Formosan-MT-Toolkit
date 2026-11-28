@@ -72,7 +72,8 @@ set. Near-duplicate conflicts with the remaining sources are excluded, and a
 language with no qualifying source is recorded as skipped. The report records
 every chosen source and its size. Validate the tier with
 `validate_experiment.py --heldout-source-report report_heldout_source.json`.
-The default `--tiers in_domain_hard` output does not change.
+The default `--tiers in_domain_hard` output does not change. The training
+contract and Slurm launchers do not accept this tier yet.
 
 ## Profiles
 
