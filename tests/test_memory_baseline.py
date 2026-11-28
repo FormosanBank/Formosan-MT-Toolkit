@@ -86,6 +86,12 @@ class LanguageMemoryIndexTests(unittest.TestCase):
         self.assertEqual(match.target, "the red boat is here")
         self.assertGreater(match.similarity, 0.5)
 
+    def test_ties_go_to_the_earliest_training_row(self) -> None:
+        words = [letter * 4 for letter in "abcdefghijklmnopqrst"]
+        index = LanguageMemoryIndex(words, words, [f"row-{word[0]}" for word in words])
+        match = index.best(" ".join(reversed(words)))
+        self.assertEqual(match.row_id, "row-a")
+
     def test_no_shared_gram_produces_no_match(self) -> None:
         index = LanguageMemoryIndex(["kapla miron tasu"], ["the red boat is here"], ["tr-1"])
         self.assertIsNone(index.best("zzz qqq"))
@@ -267,6 +273,9 @@ class MemoryBaselineCliTests(unittest.TestCase):
             self.assertTrue(result["complete"])
             self.assertEqual(result["direction"], "f2en")
             self.assertEqual(result["metrics"]["chrF++"]["delta"], 0.0)
+            predictions = pd.read_csv(output, dtype=str, keep_default_na=False).set_index("row_id")
+            self.assertEqual(predictions.loc["te-ami-1", "length_bin"], "004_008")
+            self.assertEqual(predictions.loc["te-ami-2", "length_bin"], "001_003")
 
 
 if __name__ == "__main__":

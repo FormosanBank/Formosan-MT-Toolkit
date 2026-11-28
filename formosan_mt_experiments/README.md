@@ -286,7 +286,7 @@ python scripts/memory_baseline.py \
   --output-json "$REPORT/metrics_f2en_memory.json"
 ```
 
-Run it once per direction. The report gives chrF++ and the other cost metrics
+Run it once per direction. The report gives chrF++ and the other text metrics
 per language plus the macro average over languages.
 
 ## Comparing Two Systems

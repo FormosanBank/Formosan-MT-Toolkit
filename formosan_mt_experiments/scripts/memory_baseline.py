@@ -31,9 +31,10 @@ from mt_common import (
     source_corpus,
     target_col_for,
     target_language_from_direction,
+    target_units,
     write_json,
 )
-from mt_metrics import bleu_tokenizer_for, macro_average, sentence_statistics
+from mt_metrics import bleu_tokenizer_for, length_bin, macro_average, sentence_statistics
 from split_similarity import character_ngrams
 
 # A gram is indexed only when it occurs in at most this share of a language's
@@ -98,8 +99,10 @@ class LanguageMemoryIndex:
         best_denominator = 1
         for row, intersection in counts.items():
             denominator = query_size + self.sizes[row] - intersection
-            # Integer comparison avoids rounding; ties keep the first row seen.
-            if best_row < 0 or intersection * best_denominator > best_intersection * denominator:
+            # Integer comparison avoids rounding. Grams come from a set, so rows
+            # arrive in any order; ties go to the earliest training row.
+            gain = intersection * best_denominator - best_intersection * denominator
+            if best_row < 0 or gain > 0 or (gain == 0 and row < best_row):
                 best_row = row
                 best_intersection = intersection
                 best_denominator = denominator
@@ -170,9 +173,11 @@ def memory_predictions(
     if is_formosan_to_target(direction):
         source = evaluation["formosan_sentence"]
         reference = evaluation[target_col]
+        source_language = "formosan"
     else:
         source = evaluation[target_col]
         reference = evaluation["formosan_sentence"]
+        source_language = target_language_from_direction(direction)
     source_corpora = (
         evaluation["source_corpus"].astype(str)
         if "source_corpus" in evaluation
@@ -190,6 +195,7 @@ def memory_predictions(
             "pivot_origin": evaluation["pivot_origin"].astype(str),
             "src": source.astype(str),
             "ref": reference.astype(str),
+            "length_bin": [length_bin(target_units(text, source_language)) for text in source],
             "hyp": hypotheses,
             "hyp_default": hypotheses,
             "memory_match_row_id": matched_row_ids,
