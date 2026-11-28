@@ -37,7 +37,7 @@ def load_pipeline_config() -> dict[str, Any]:
         raise RuntimeError(f"Unsupported corpus pipeline config: {PIPELINE_CONFIG_PATH}")
     mt_standard = value.get("mt_standardization", {})
     if (
-        mt_standard.get("profile_id") != "formosan-mt-standard-v3"
+        mt_standard.get("profile_id") != "formosan-mt-standard-v4"
         or mt_standard.get("namespace") != "formosan-mt"
         or mt_standard.get("source_xml_immutable") is not True
     ):

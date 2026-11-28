@@ -227,7 +227,7 @@ class ExperimentManifestTests(unittest.TestCase):
             "recipe_id": "nllb200-spm8k-directional-v3",
             "model_variant": "nllb-600m",
             "base_model": {"name": "base/model", "revision": "abc123"},
-            "mt_standardization": {"id": "formosan-mt-standard-v3"},
+            "mt_standardization": {"id": "formosan-mt-standard-v4"},
             "training_defaults": {
                 "steps": 300000,
                 "effective_batch_size": 64,

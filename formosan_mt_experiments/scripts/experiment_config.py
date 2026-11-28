@@ -90,7 +90,7 @@ def load_profile(path: Path = DEFAULT_PROFILE) -> dict[str, Any]:
         raise SystemExit(f"Unsupported experiment profile schema: {path}")
     mt_standard = profile.get("mt_standardization", {})
     if (
-        mt_standard.get("id") != "formosan-mt-standard-v3"
+        mt_standard.get("id") != "formosan-mt-standard-v4"
         or mt_standard.get("namespace") != "formosan-mt"
         or not isinstance(mt_standard.get("sha256"), str)
         or len(mt_standard["sha256"]) != 64

@@ -26,7 +26,7 @@
   },
   "mt_standardization": {
     "profile": "config/mt_standardization.json",
-    "profile_id": "formosan-mt-standard-v3",
+    "profile_id": "formosan-mt-standard-v4",
     "namespace": "formosan-mt",
     "source_xml_immutable": true,
     "ambiguous_eval": false,

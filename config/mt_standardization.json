@@ -1,10 +1,11 @@
 {
   "schema_version": 1,
-  "profile_id": "formosan-mt-standard-v3",
-  "implementation_sha256": "2062106642f27053616728f6f962f7d3ffea022bf737dbe98a8d4af1e6de3831",
+  "profile_id": "formosan-mt-standard-v4",
+  "implementation_sha256": "097fdce69ea6d3f304c51d7859cbbff6182c5eb18b17c0e1688d5ec1421efa51",
   "unicode_normalization": "NFC",
   "policy": {
     "unwrap_letter_infixes": true,
+    "unify_glottal_apostrophes": true,
     "remove_clitic_boundaries": true,
     "remove_null_morphemes": true,
     "remove_intraword_hyphens": true,

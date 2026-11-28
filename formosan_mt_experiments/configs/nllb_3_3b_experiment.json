@@ -5,8 +5,8 @@
   "model_variant": "nllb-3.3b",
   "corpus_pipeline_version": "formosan-mt-corpus-v3",
   "mt_standardization": {
-    "id": "formosan-mt-standard-v3",
-    "sha256": "3c93c1abecfc68c72e3bb1d547fbe0bdebb14bb74e7a5d3c5c519bd18d34bf6f",
+    "id": "formosan-mt-standard-v4",
+    "sha256": "f9e89d8cd12bf2234bc499402c3d91bfe10d5710df2acdc13bcb64ea652554bc",
     "namespace": "formosan-mt"
   },
   "base_model": {

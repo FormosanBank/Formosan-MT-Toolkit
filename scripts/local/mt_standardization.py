@@ -27,6 +27,8 @@ SPEAKER_PREFIX_RE = re.compile(r"^([A-Z][A-Za-z0-9_. -]{0,31}):\s+")
 URL_RE = re.compile(r"(?:https?://|www\.)", re.IGNORECASE)
 SUPERSCRIPT_FOOTNOTE_RE = re.compile(r"(?<=\D)[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)")
 EXERCISE_BLANK_RE = re.compile(r"_{2,}")
+GLOTTAL_APOSTROPHE_VARIANTS = frozenset("’ʼ‘`´")
+QUOTE_GLOTTAL_APOSTROPHE_VARIANTS = frozenset("‘’")
 
 
 @dataclass(frozen=True)
@@ -212,6 +214,31 @@ def include_optional_segments(run: _StandardizationRun) -> None:
         )
 
 
+def unify_glottal_apostrophes(run: _StandardizationRun) -> None:
+    output: list[str] = []
+    replaced = 0
+    for index, character in enumerate(run.text):
+        if character not in GLOTTAL_APOSTROPHE_VARIANTS:
+            output.append(character)
+            continue
+        previous = run.text[index - 1] if index else ""
+        following = run.text[index + 1] if index + 1 < len(run.text) else ""
+        previous_is_word = is_orthographic_character(previous)
+        following_is_word = is_orthographic_character(following)
+        inside_word = previous_is_word and following_is_word
+        attached_to_word = previous_is_word or following_is_word
+        if inside_word or (
+            character not in QUOTE_GLOTTAL_APOSTROPHE_VARIANTS
+            and attached_to_word
+        ):
+            output.append("'")
+            replaced += 1
+        else:
+            output.append(character)
+    if replaced:
+        run.replace("unify_glottal_apostrophe", "".join(output), count=replaced)
+
+
 def remove_boundary_character(run: _StandardizationRun, marker: str, rule: str) -> None:
     output: list[str] = []
     removed = 0
@@ -363,6 +390,9 @@ def standardize_text(
         "normalize_whitespace",
         WHITESPACE_RE.sub(" ", run.text).strip(),
     )
+
+    if policy.get("unify_glottal_apostrophes"):
+        unify_glottal_apostrophes(run)
 
     if policy.get("strip_wiki_heading_markup"):
         run.regex_sub("strip_wiki_heading_markup", WIKI_HEADING_RE, lambda match: f"{match.group(1)}{match.group(2)}")
