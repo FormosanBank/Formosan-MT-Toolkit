@@ -52,6 +52,50 @@ store thousands of independent records in one XML file.
 The local release pipeline also runs per-language TAME-MT exposure checks in
 both translation directions. Tokenizer/model setup consumes training rows only.
 
+## External Benchmark: Zheng et al. 2024
+
+`scripts/external_benchmarks.py` fetches, converts, audits, and scores the
+Formosan-Mandarin test sets released with "Improving Low-Resource Machine
+Translation for Formosan Languages Using Bilingual Lexical Resources"
+(Findings of ACL 2024). The benchmark covers 16 languages and is
+evaluation-only. It is never added to training data.
+
+The upstream repository is pinned at commit
+`d2b1f772dec913a26090c84cd3b04823e7f0368d`, but it contains only a README. The
+sentence files are in the linked Google Drive folder, which is unversioned and
+declares no license. The downloader records the pinned commit, the Drive folder
+and file IDs, and every file SHA-256. Review the data terms before using or
+redistributing the benchmark. The README table omits Amis; the Drive folder and
+the language map include `ami`. `sdq` (Seediq) and `trv` (Truku) both map to the
+corpus code `trv`, so converted rows keep `upstream_lang`.
+
+```bash
+python scripts/external_benchmarks.py download \
+  --output-dir data/external/zheng_2024
+python scripts/external_benchmarks.py convert \
+  --source-dir data/external/zheng_2024/source \
+  --output-dir data/external/zheng_2024/benchmark
+python scripts/external_benchmarks.py audit \
+  --benchmark-dir data/external/zheng_2024/benchmark \
+  --train "$PROJECT_DATA/private_no_bible/big_corpus_zh_in_domain_hard.csv" \
+  --output-json reports/zheng_2024_exposure.json
+python scripts/external_benchmarks.py score \
+  --predictions reports/zheng_2024_f2zh_predictions.csv \
+  --exposure reports/zheng_2024_exposure.json \
+  --output-json reports/zheng_2024_f2zh_scores.json
+```
+
+`convert` writes `zheng2024_f2zh.csv` and `zheng2024_zh2f.csv`. Each row has
+`row_id`, `lang_code`, `upstream_lang`, `direction`, `split`, `src`, `ref`,
+`dialect`, and `source_corpus`. A predictions file adds `hyp_default` or `hyp`
+and keeps the same `row_id`, `lang_code`, `direction`, `src`, and `ref` values.
+
+`audit` measures exact and near-duplicate exposure against the training rows of
+one corpus CSV in both directions. Reports give per-language counts at 0.95,
+0.85, and 0.70 plus the row IDs with no exposure. `score` reports chrF++ and
+BLEU on the full benchmark and on the unexposed subset. `f2zh` uses the
+sacreBLEU `zh` tokenizer; `zh2f` uses `13a`.
+
 ## Profiles
 
 Three pinned profiles use the same NLLB corpus, tokenizer, sampling,
