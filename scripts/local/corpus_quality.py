@@ -716,6 +716,45 @@ def quality_decision(
     return QualityDecision("accepted", "", tuple(flags))
 
 
+def monolingual_quality_reason(
+    value: object,
+    *,
+    keep_redactions: bool,
+    max_units_per_side: int | None = None,
+) -> str:
+    """Apply the source-side pair rules to a sentence with no translation."""
+    source = str(value)
+    if not source.strip():
+        return "empty_source"
+    if "456otca" in source.casefold():
+        return "source_artifact_marker"
+    if "*" in source:
+        return "source_annotation_marker"
+    if has_malformed_escaping(source):
+        return "malformed_source_escaping"
+    if MISSING_TRANSLATION_RE.match(source):
+        return "missing_translation_marker"
+    if is_only_punctuation_or_symbols(source):
+        return "empty_or_punctuation_only"
+    if max_units_per_side is not None and token_count(source) > max_units_per_side:
+        return "formosan_model_length_overflow"
+    if not keep_redactions and REDACTION_RE.search(source):
+        return "redaction_placeholder"
+    if HAN_RE.search(source) or KANA_HANGUL_RE.search(source):
+        return "non_formosan_script_in_source"
+    if "=" in source or "Ø" in source:
+        return "segmentation_marker_in_standard_sentence"
+    if URL_RE.search(source):
+        return "url"
+    if HTML_TAG_RE.search(source):
+        return "markup"
+    if REPEATED_CHAR_RE.search(source):
+        return "repeated_character_noise"
+    if STAGE_ONLY_RE.match(source):
+        return "presentation_scaffolding"
+    return ""
+
+
 def normalize_dataframe(
     frame: pd.DataFrame,
     source_column: str,

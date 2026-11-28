@@ -170,6 +170,52 @@ class ExtractionTests(unittest.TestCase):
                 {0, 1},
             )
 
+    def test_extraction_collects_only_sentences_without_zh_or_en_translation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "sample.xml"
+            path.write_text(
+                '<?xml version="1.0"?>'
+                '<TEXT xmlns:xml="http://www.w3.org/XML/1998/namespace" '
+                'xml:lang="ami">'
+                '<S id="paired"><FORM kindOf="standard">malu cira.</FORM>'
+                '<TRANSL xml:lang="eng">He is well.</TRANSL></S>'
+                '<S id="unpaired"><FORM kindOf="standard">malu ku.</FORM></S>'
+                '<S id="empty-target"><FORM kindOf="standard">malu kaku.</FORM>'
+                '<TRANSL xml:lang="zho"> </TRANSL></S>'
+                '<W id="word"><FORM kindOf="standard">mafu</FORM></W>'
+                "</TEXT>",
+                encoding="utf-8",
+            )
+            monolingual: list[dict[str, object]] = []
+            _, stats = extract_file_targets(
+                path,
+                xml_dir=directory,
+                provenance={
+                    "repository": "FixtureRepo",
+                    "repository_commit": "a" * 40,
+                    "source_path": "sample.xml",
+                },
+                targets={"english": {"eng"}, "chinese": {"zho"}},
+                tags={"S", "W"},
+                mt_records=mt_records_for_xml(path, directory),
+                monolingual_rows=monolingual,
+            )
+
+            self.assertEqual(
+                {row["xml_id"] for row in monolingual},
+                {"unpaired", "empty-target"},
+            )
+            self.assertTrue(
+                all(row["lang_code"] == "ami" for row in monolingual)
+            )
+            self.assertTrue(
+                all(row["formosan_sentence"] == row["formosan_mt_standard"] for row in monolingual)
+            )
+            self.assertEqual(stats["english"]["monolingual_sentences"], 2)
+            self.assertEqual(stats["chinese"]["monolingual_sentences"], 2)
+            self.assertEqual(len({row["row_id"] for row in monolingual}), 2)
+
     def test_extraction_skips_empty_lexical_units_with_accounting(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
