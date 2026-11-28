@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import nllb_runtime as nllb
 import numpy as np
 import pandas as pd
 import torch
@@ -27,6 +28,8 @@ from mt_common import (
 from setup_formosan_nllb200 import realign_embeddings
 from support import add_mt_contract
 from train_directional import (
+    build_physical_batch,
+    build_sampling,
     metric_improved,
     metric_value,
 )
@@ -252,6 +255,8 @@ class LexiconAugmentationTests(unittest.TestCase):
             disabled_train, _, disabled = prepare_data(args(False, path), tokenizer=None, runtime=Runtime())
             enabled_train, _, enabled = prepare_data(args(True, path), tokenizer=None, runtime=Runtime())
         self.assertNotIn("lexicon_augmentation", disabled)
+        self.assertNotIn("joint_sampling", disabled)
+        self.assertEqual(list(disabled_train), ["ami"])
         self.assertIsNone(disabled_train["ami"]["lexicon"])
         self.assertIsNotNone(enabled_train["ami"]["lexicon"])
         self.assertIn("lexicon_augmentation", enabled)
@@ -262,6 +267,245 @@ class LexiconAugmentationTests(unittest.TestCase):
         self.assertEqual(
             enabled["lexicon_augmentation"]["lexicon_source"],
             "train-split lexeme rows only",
+        )
+
+
+class JointTrainingTests(unittest.TestCase):
+    @staticmethod
+    def joint_args(**overrides) -> SimpleNamespace:
+        values = {
+            "direction": "joint",
+            "target_lang": "english",
+            "target_col": "english_sentence",
+            "use_tags": False,
+            "validate_tags": False,
+            "validation_metadata_mode": "default",
+            "lexical_row_sampling_weight": 0.25,
+            "dialect_tag_dropout": 0.25,
+            "language_sampling_alpha": 0.5,
+            "seed": 42,
+            "lexicon_augmentation": False,
+            "lexicon_augmentation_probability": 0.2,
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    @staticmethod
+    def fixture_frame(target_col: str, train_rows: int) -> pd.DataFrame:
+        rows = []
+        for index in range(train_rows):
+            rows.append(
+                {
+                    "lang_code": "ami",
+                    "formosan_sentence": f"mako ko loma {index}.",
+                    "english_sentence": f"This is house {index}.",
+                    "chinese_sentence": f"這是房子 {index}。",
+                    "row_id": f"ami-{index}",
+                    "row_type": "sentence",
+                    "split": "train",
+                    "pivot_origin": "original",
+                    "source": "repo/a.xml",
+                    "dialect": "Coastal",
+                }
+            )
+        target_text = "This is their house." if target_col == "english_sentence" else "這是他們的房子。"
+        for split, row_id in (("validate", "val"), ("test", "test")):
+            rows.append(
+                {
+                    "lang_code": "ami",
+                    "formosan_sentence": "mako ko loma nira.",
+                    "english_sentence": target_text if target_col == "english_sentence" else "This is our house.",
+                    "chinese_sentence": target_text if target_col == "chinese_sentence" else "這是我們的房子。",
+                    "row_id": f"ami-{row_id}",
+                    "row_type": "sentence",
+                    "split": split,
+                    "pivot_origin": "original",
+                    "source": "repo/a.xml",
+                    "dialect": "Coastal",
+                }
+            )
+        return pd.DataFrame(rows)
+
+    def test_joint_sampling_uses_direction_rows_and_alpha(self) -> None:
+        train_by_lang = {
+            "f2en:ami": {"df": pd.DataFrame({"x": range(2)}), "direction": "f2en"},
+            "en2f:ami": {"df": pd.DataFrame({"x": range(2)}), "direction": "en2f"},
+            "f2zh:ami": {"df": pd.DataFrame({"x": range(8)}), "direction": "f2zh"},
+            "zh2f:ami": {"df": pd.DataFrame({"x": range(8)}), "direction": "zh2f"},
+        }
+        sampling = build_sampling(train_by_lang, 0.5, joint=True)
+        self.assertEqual(sampling["directions"], ["f2en", "en2f", "f2zh", "zh2f"])
+        english = np.sqrt(2) / (2 * np.sqrt(2) + 2 * np.sqrt(8))
+        chinese = np.sqrt(8) / (2 * np.sqrt(2) + 2 * np.sqrt(8))
+        np.testing.assert_allclose(
+            sampling["direction_probs"],
+            [english, english, chinese, chinese],
+        )
+        self.assertEqual(
+            sampling["units_by_direction"]["f2zh"]["units"],
+            ["f2zh:ami"],
+        )
+        np.testing.assert_allclose(
+            sampling["units_by_direction"]["f2zh"]["probs"],
+            [1.0],
+        )
+
+    def test_joint_batch_uses_each_direction_target_controls(self) -> None:
+        class Tokenizer:
+            pad_token_id = 0
+
+        class Runtime:
+            def __init__(self) -> None:
+                self.calls: list[tuple[list[str], list[str], str]] = []
+
+            def format_source(self, row, text, direction, *, target_lang, use_tags):
+                return nllb.format_source(
+                    row,
+                    text,
+                    direction,
+                    target_lang=target_lang,
+                    use_tags=use_tags,
+                )
+
+            def encode_batch(self, tokenizer, sources, targets, task, max_length, device):
+                self.calls.append((list(sources), list(targets), task))
+                width = 1
+                encoded = {
+                    "input_ids": torch.ones((len(sources), width), dtype=torch.long),
+                    "attention_mask": torch.ones((len(sources), width), dtype=torch.long),
+                }
+                return encoded, torch.ones((len(sources), width), dtype=torch.long)
+
+        common = {
+            "lang_code": "ami",
+            "dialect": "Coastal",
+            "formosan_sentence": "mako ko loma.",
+            "english_sentence": "This is our house.",
+            "row_type": "sentence",
+            "row_sampling_probs": np.array([1.0]),
+            "target_col": "english_sentence",
+            "target_lang": "english",
+            "task": None,
+        }
+        train_by_lang = {
+            "f2en:ami": {
+                **common,
+                "direction": "f2en",
+                "task": "f2en-task",
+                "df": pd.DataFrame([common | {"tgt_text": "This is our house."}]),
+            },
+            "en2f:ami": {
+                **common,
+                "direction": "en2f",
+                "task": "en2f-task",
+                "df": pd.DataFrame([common | {"tgt_text": "mako ko loma."}]),
+            },
+        }
+        units_by_direction = {
+            "f2en": {"units": ["f2en:ami"], "probs": np.array([1.0])},
+            "en2f": {"units": ["en2f:ami"], "probs": np.array([1.0])},
+        }
+
+        def batch(direction_probs: np.ndarray) -> tuple[dict, "Runtime"]:
+            runtime = Runtime()
+            result = build_physical_batch(
+                args=SimpleNamespace(
+                    batch_size=2,
+                    language_sampling_chunk_size=1,
+                    use_tags=True,
+                    dialect_tag_dropout=0.0,
+                    lexicon_augmentation=False,
+                    lexicon_augmentation_probability=0.2,
+                    max_length=16,
+                    direction="joint",
+                    target_col="english_sentence",
+                    target_lang="english",
+                ),
+                tokenizer=Tokenizer(),
+                runtime=runtime,
+                train_by_lang=train_by_lang,
+                langs=[],
+                probs=np.array([]),
+                pin_memory=False,
+                directions=["f2en", "en2f"],
+                direction_probs=direction_probs,
+                units_by_direction=units_by_direction,
+            )
+            return result, runtime
+
+        result, runtime = batch(np.array([1.0, 0.0]))
+        self.assertEqual(result["sampled_languages"], ["f2en:ami", "f2en:ami"])
+        for sources, targets, task in runtime.calls:
+            self.assertEqual(task, "f2en-task")
+            self.assertTrue(sources[0].startswith("<to_eng> <src_ami> <dialect_coastal>"))
+            self.assertEqual(targets[0], "This is our house.")
+
+        result, runtime = batch(np.array([0.0, 1.0]))
+        self.assertEqual(result["sampled_languages"], ["en2f:ami", "en2f:ami"])
+        for sources, targets, task in runtime.calls:
+            self.assertEqual(task, "en2f-task")
+            self.assertTrue(sources[0].startswith("<to_ami> <src_eng> <dialect_coastal>"))
+            self.assertEqual(targets[0], "mako ko loma.")
+
+    def test_joint_prepare_data_mixes_all_four_directions(self) -> None:
+        class Runtime:
+            MODEL_FAMILY = "nllb"
+
+            def normalize_control_metadata(self, frame, tokenizer, *, mode):
+                return frame, {"dialect_fallback_rows": 0}
+
+            def ensure_source_prefix_tokens(self, tokenizer, frame, direction, *, target_lang, use_tags):
+                self.prefix_directions.add(direction)
+
+            def __init__(self) -> None:
+                self.prefix_directions: set[str] = set()
+
+            def format_source(self, row, text, direction, *, target_lang, use_tags):
+                return f"{direction} {text}"
+
+            def task_spec(self, language, direction, *, target_lang):
+                return (language, direction, target_lang)
+
+            def validate_task(self, tokenizer, task):
+                return None
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            english_path = root / "en.csv"
+            chinese_path = root / "zh.csv"
+            add_mt_contract(self.fixture_frame("english_sentence", 2)).to_csv(english_path, index=False)
+            add_mt_contract(self.fixture_frame("chinese_sentence", 8)).to_csv(chinese_path, index=False)
+            args = self.joint_args(
+                input=english_path,
+                input_zh=chinese_path,
+                use_tags=True,
+                validate_tags=True,
+            )
+            runtime = Runtime()
+            train_by_lang, val_by_lang, report = prepare_data(args, tokenizer=None, runtime=runtime)
+
+        self.assertEqual(
+            sorted(train_by_lang),
+            ["en2f:ami", "f2en:ami", "f2zh:ami", "zh2f:ami"],
+        )
+        self.assertEqual(sorted(val_by_lang), sorted(train_by_lang))
+        self.assertEqual(report["direction"], "joint")
+        self.assertEqual(
+            report["target_columns"],
+            {"english": "english_sentence", "chinese": "chinese_sentence"},
+        )
+        self.assertEqual(
+            report["joint_sampling"]["direction_rows"],
+            {"f2en": 2, "en2f": 2, "f2zh": 8, "zh2f": 8},
+        )
+        self.assertNotIn("lexicon_augmentation", report)
+        self.assertEqual(
+            report["train_by_unit"]["f2zh:ami"],
+            8,
+        )
+        self.assertEqual(
+            runtime.prefix_directions,
+            {"f2en", "en2f", "f2zh", "zh2f"},
         )
 
 

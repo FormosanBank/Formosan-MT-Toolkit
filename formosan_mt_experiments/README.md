@@ -18,6 +18,15 @@ NLLB inputs use target, source-language, and dialect controls:
 <to_eng> <src_ami> <dialect_coastal> Pa'araw cingra.
 ```
 
+`--direction joint` trains one checkpoint on all four directions. Pass the
+English-target corpus with `--input` and the Chinese-target corpus with
+`--input-zh`, plus `--validation-report` and `--validation-report-zh`.
+Directions are sampled with probability proportional to their train row counts
+raised to `--language-sampling-alpha`; a direction-language unit is then
+sampled within the direction by the same rule. The run data report records the
+counts and probabilities. Evaluate the checkpoint once per direction with the
+existing evaluation script and the matching corpus and validation report.
+
 Training selects languages with probability proportional to
 `training_rows^0.5`. Within the selected language, sentence rows have weight
 `1.0` and explicit standalone lexeme or morpheme rows have weight `0.25`.
