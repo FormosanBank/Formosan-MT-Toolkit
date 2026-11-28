@@ -69,6 +69,7 @@ case "${MODEL_VARIANT}" in
     ;;
 esac
 
+TIER="${TIER:-in_domain_hard}"
 DATA_DIR="${DATA_DIR:-${SCRATCH}/formosan_mt_experiments/data/${CORPUS_NAME}}"
 RUNS_DIR="${RUNS_DIR:-${SCRATCH}/formosan_mt_experiments/runs/${CORPUS_NAME}}"
 REPORTS_DIR="${REPORTS_DIR:-${SCRATCH}/formosan_mt_experiments/reports/${CORPUS_NAME}}"
@@ -87,7 +88,7 @@ MILMMT_SETUP_IMPLEMENTATION="${MILMMT_SETUP_IMPLEMENTATION:-${EXP_DIR}/scripts/s
 
 mkdir -p "${STATE_DIR}" "${LOGS_DIR}"
 for short in en zh; do
-  input="${PROJECT_DATA}/${CORPUS_NAME}/big_corpus_${short}_in_domain_hard.csv"
+  input="${PROJECT_DATA}/${CORPUS_NAME}/big_corpus_${short}_${TIER}.csv"
   [[ -r "${input}" ]] || { echo "Missing corpus input: ${input}" >&2; exit 1; }
 done
 CORPUS_MANIFEST="${PROJECT_DATA}/${CORPUS_NAME}/provenance/mt_build_manifest.json"
@@ -179,6 +180,7 @@ common_export() {
     "SCRATCH=${SCRATCH}"
     "PROJECT_DATA=${PROJECT_DATA}"
     "CORPUS_NAME=${CORPUS_NAME}"
+    "TIER=${TIER}"
     "TARGET_LANG=${target_lang}"
     "PROFILE=${PROFILE}"
   )
@@ -190,7 +192,7 @@ common_export() {
 
 validation_report_path() {
   local short="$1"
-  printf '%s' "${PROJECT_DATA}/${CORPUS_NAME}/provenance/validate_${short}_in_domain_hard_${RECIPE_SLUG}_runtime.json"
+  printf '%s' "${PROJECT_DATA}/${CORPUS_NAME}/provenance/validate_${short}_${TIER}_${RECIPE_SLUG}_runtime.json"
 }
 
 submit_validation() {
@@ -266,7 +268,7 @@ submit_nllb_setup() {
   paths="$(nllb_setup_paths "${short}")"
   IFS='|' read -r tokenizer model manifest <<<"${paths}"
   root="$(dirname "${tokenizer}")"
-  local input="${PROJECT_DATA}/${CORPUS_NAME}/big_corpus_${short}_in_domain_hard.csv"
+  local input="${PROJECT_DATA}/${CORPUS_NAME}/big_corpus_${short}_${TIER}.csv"
   if setup_complete "${tokenizer}" "${model}" "${manifest}" nllb "${input}"; then
     echo "setup_${short}_spm8192=already_exists ${root}"
     return

@@ -68,7 +68,12 @@
     "synthetic_eval": false,
     "synthetic_eval_policy": "train_only_after_human_split",
     "ratio_basis": "deduplicated_human_pairs_by_language_and_source",
-    "headline_tier": "in_domain_hard"
+    "headline_tier": "in_domain_hard",
+    "heldout_source_tier": {
+      "tier": "heldout_source",
+      "min_source_human_sentence_pairs": 100,
+      "max_source_human_sentence_fraction": 0.15
+    }
   },
   "exposure_audit": {
     "tool": "tame-mt",
