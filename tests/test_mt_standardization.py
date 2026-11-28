@@ -144,3 +144,44 @@ class MTStandardizationTests(unittest.TestCase):
         result = self.standardize("lemang(e)da", profile=profile)
         self.assertEqual(result.confidence, "ambiguous")
         self.assertTrue(result.eval_eligible)
+
+    def test_glottal_apostrophe_variants_are_unified_in_formosan_words(self) -> None:
+        cases = {
+            "ma’an": "ma'an",
+            "maʼan": "ma'an",
+            "ma‘an": "ma'an",
+            "ma`an": "ma'an",
+            "Ta´man": "Ta'man",
+            "Telu´": "Telu'",
+            "lami´.": "lami'.",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                result = self.standardize(source)
+                self.assertEqual(result.text, expected)
+                self.assertEqual(result.confidence, "safe")
+                self.assertEqual(
+                    result.transformations,
+                    ({"rule": "unify_glottal_apostrophe", "count": 1},),
+                )
+
+    def test_glottal_unification_leaves_quotation_marks(self) -> None:
+        cases = {
+            "'sowal ni Yis'": "'sowal ni Yis'",
+            "‘sowal ni Yis’": "‘sowal ni Yis’",
+            "“sowal ni Yis”": "“sowal ni Yis”",
+            "‘ma’an’": "‘ma'an’",
+            "“sowal” ni Yis": "“sowal” ni Yis",
+            "Telu´’": "Telu'’",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                result = self.standardize(source)
+                self.assertEqual(result.text, expected)
+
+    def test_glottal_unification_can_be_disabled(self) -> None:
+        profile = json.loads(json.dumps(MT_PROFILE))
+        profile["policy"]["unify_glottal_apostrophes"] = False
+        result = self.standardize("Ta´man", profile=profile)
+        self.assertEqual(result.text, "Ta´man")
+        self.assertEqual(result.transformations, ())
