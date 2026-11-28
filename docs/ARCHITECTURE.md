@@ -135,7 +135,12 @@ type, target metadata, and transform hashes.
 
 English and Chinese outputs are collected in one XML traversal. Each target
 still receives its own ordered CSV, counters, file inventory, and extraction
-manifest. Sentence-internal `<W>` elements are interlinear annotations rather
+manifest. The same traversal records standard-tier sentences with no Chinese or
+English translation into an unfiltered `monolingual_<lang>` CSV with pair
+provenance. After the hard split, `export_monolingual.py` applies the
+Formosan-side quality rules, deduplicates the text, removes any sentence whose
+normalized text appears in validation or test, and writes the release file and
+per-language counts. Sentence-internal `<W>` elements are interlinear annotations rather
 than independent translation pairs and are counted but not extracted. A `<W>`
 may become a train-only lexeme only when it has no `S`, `W`, or `M` ancestor.
 Every emitted row records this decision in `xml_unit_context`; structurally

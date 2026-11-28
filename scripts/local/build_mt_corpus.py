@@ -103,6 +103,7 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
     prepared_xml_dir = paths.prepared_xml_dir(lang)
     raw_zh = paths.raw_dir / f"{lang.code}_zh.csv"
     raw_en = paths.raw_dir / f"{lang.code}_en.csv"
+    raw_monolingual = paths.raw_dir / f"monolingual_{lang.code}.csv"
     proc_zh = paths.processed_dir / f"{lang.code}_zh_processed.csv"
     proc_en = paths.processed_dir / f"{lang.code}_en_processed.csv"
     fetch_manifest = source_xml_dir / "_fetch_manifest.json"
@@ -313,6 +314,8 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
                     f"english={raw_en}",
                     "--units",
                     args.units,
+                    "--monolingual-out",
+                    str(raw_monolingual),
                 ],
                 "bilingual extraction",
             )
@@ -327,6 +330,10 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
             stage=f"{lang.code} English extraction",
             expected={"source_language": lang.code, "target": "english"},
         )
+        require_json_manifest(
+            raw_monolingual.with_suffix(".extraction.json"),
+            stage=f"{lang.code} monolingual extraction",
+        )
         if not args.skip_raw and not extract_cached:
             record_cached_stage(
                 paths.root,
@@ -339,6 +346,8 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
                     raw_zh.with_suffix(".extraction.json"),
                     raw_en,
                     raw_en.with_suffix(".extraction.json"),
+                    raw_monolingual,
+                    raw_monolingual.with_suffix(".extraction.json"),
                 ],
                 lang.code,
             )
@@ -421,6 +430,7 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
         "raw_en_rows": count_csv_rows(raw_en),
         "processed_zh_rows": count_csv_rows(proc_zh),
         "processed_en_rows": count_csv_rows(proc_en),
+        "monolingual_raw_rows": count_csv_rows(raw_monolingual),
         "stage_status": stage_status,
         "manifests": {
             "fetch": stage_manifest_record(fetch_manifest) if not args.dry_run else {},

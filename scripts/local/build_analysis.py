@@ -19,7 +19,11 @@ from build_context import (
     script,
     stage_log,
 )
-from build_output import format_split_summary, run_logged
+from build_output import (
+    format_monolingual_summary,
+    format_split_summary,
+    run_logged,
+)
 from pipeline_common import (
     PIPELINE_CONFIG_PATH,
     load_pipeline_config,
@@ -209,6 +213,47 @@ def run_analysis_job(
     return format_split_summary(out_dir, job.target_lang.title())
 
 
+def monolingual_inputs(paths: BuildPaths) -> list[Path]:
+    return sorted(paths.raw_dir.glob("monolingual_*.csv"))
+
+
+def export_monolingual_corpora(
+    args: argparse.Namespace,
+    corpus_dir: Path,
+    output_root: Path,
+    paths: BuildPaths,
+) -> Path | None:
+    raw_files = monolingual_inputs(paths)
+    if not raw_files:
+        return None
+    manifest = corpus_dir / "monolingual_export.json"
+    command = [
+        PYTHON,
+        str(script("scripts/local/export_monolingual.py")),
+        "--raw-dir",
+        str(paths.raw_dir),
+        "--split-root",
+        str(output_root),
+        "--output-dir",
+        str(corpus_dir),
+        "--manifest",
+        str(manifest),
+    ]
+    if args.keep_redactions:
+        command.append("--keep-redactions")
+    run_stage(
+        command,
+        label="Export monolingual Formosan sentences",
+        log_path=stage_log(paths, "monolingual_export"),
+        dry_run=args.dry_run,
+        verbose=args.verbose,
+    )
+    if args.dry_run:
+        return None
+    require_json_manifest(manifest, stage="monolingual export")
+    return manifest
+
+
 def analysis_stage_key(
     args: argparse.Namespace,
     corpus_dir: Path,
@@ -222,6 +267,10 @@ def analysis_stage_key(
                     corpus_dir / "big_corpus_en.csv",
                     corpus_dir / "big_corpus_zh.csv",
                 ],
+                paths.root,
+            ),
+            "monolingual_inputs": file_inventory(
+                monolingual_inputs(paths),
                 paths.root,
             ),
             "ratios_by_target": PIPELINE_CONFIG["splits"]["ratios_by_target"],
@@ -239,6 +288,8 @@ def analysis_stage_key(
         },
         [
             script("scripts/local/build_analysis.py"),
+            script("scripts/local/export_monolingual.py"),
+            script("scripts/local/corpus_quality.py"),
             script("formosan_mt_experiments/scripts/build_experiment_splits.py"),
             script("formosan_mt_experiments/scripts/validate_experiment.py"),
             script("formosan_mt_experiments/scripts/audit_corpus_exposure.py"),
@@ -273,6 +324,7 @@ def build_hard_splits(
         print("[cache] Hard splits and audits")
         for short, target in (("en", "English"), ("zh", "Chinese")):
             print(format_split_summary(output_root / f"splits_{short}_v1", target))
+        print(format_monolingual_summary(corpus_dir))
         return
 
     if not args.dry_run:
@@ -328,6 +380,10 @@ def build_hard_splits(
         for job in jobs:
             print(summaries[job.short])
 
+    export_monolingual_corpora(args, corpus_dir, output_root, paths)
+    if not args.dry_run:
+        print(format_monolingual_summary(corpus_dir))
+
     if not args.dry_run:
         record_cached_stage(
             paths.root,
@@ -339,6 +395,8 @@ def build_hard_splits(
                 *output_root.rglob("*"),
                 corpus_dir / "big_corpus_en_in_domain_hard.csv",
                 corpus_dir / "big_corpus_zh_in_domain_hard.csv",
+                *sorted(corpus_dir.glob("monolingual_*.csv")),
+                corpus_dir / "monolingual_export.json",
             ],
             "build",
         )
