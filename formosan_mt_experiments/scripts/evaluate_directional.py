@@ -34,10 +34,14 @@ from mt_common import (
     write_json,
 )
 from mt_metrics import (
+    MIN_SOURCE_SEGMENTS,
     SentenceStatistics,
     bleu_tokenizer_for,
     bootstrap_confidence_intervals,
+    length_bin,
+    long_sentence_report,
     macro_average,
+    macro_report,
     sentence_statistics,
 )
 from tqdm.auto import tqdm
@@ -111,18 +115,6 @@ def validate_evaluation_contract(
         "run_contract_sha256": stable_hash(run_contract),
         "checkpoint_metadata_sha256": sha256_file(checkpoint_metadata_path),
     }
-
-
-def length_bin(tokens: int) -> str:
-    if tokens <= 3:
-        return "001_003"
-    if tokens <= 8:
-        return "004_008"
-    if tokens <= 16:
-        return "009_016"
-    if tokens <= 32:
-        return "017_032"
-    return "033_plus"
 
 
 def lexical_units(text: object, is_chinese: bool) -> list[str]:
@@ -321,8 +313,9 @@ def score_predictions(
 ) -> dict[str, object]:
     """Return every metric section of the evaluation report.
 
-    Each metadata mode is tokenized once. Slices, the macro average, and the
-    bootstrap intervals all reuse the default mode's sentence statistics.
+    Each metadata mode is tokenized once. Slices, the macro averages, the
+    long-sentence summary, and the bootstrap intervals all reuse the default
+    mode's sentence statistics.
     """
     mode_statistics = {
         mode: sentence_statistics(
@@ -336,6 +329,7 @@ def score_predictions(
     }
     statistics = mode_statistics["default"]
     languages = predictions["lang_code"].tolist()
+    sources = predictions["source_corpus"].astype(str).tolist()
     confidence: dict[str, object] = {"status": "skipped", "samples": 0, "seed": bootstrap_seed}
     if bootstrap_samples > 0:
         confidence = {
@@ -351,6 +345,13 @@ def score_predictions(
     return {
         "global": {"samples": len(predictions), **statistics.score()},
         "macro_by_language": macro_average(statistics, languages),
+        "macro_by_source_corpus": macro_report(
+            statistics,
+            sources,
+            min_stratum_size=MIN_SOURCE_SEGMENTS,
+            samples=bootstrap_samples,
+            seed=bootstrap_seed,
+        ),
         "metadata_modes": {
             mode: {"samples": len(predictions), **values.score()} for mode, values in mode_statistics.items()
         },
@@ -359,6 +360,13 @@ def score_predictions(
         "by_source_corpus": group_scores(predictions, "source_corpus", statistics),
         "by_dialect": group_scores(predictions, "dialect", statistics),
         "by_length_bin": group_scores(predictions, "length_bin", statistics),
+        "long_sentences": long_sentence_report(
+            statistics,
+            predictions["length_bin"].tolist(),
+            languages,
+            samples=bootstrap_samples,
+            seed=bootstrap_seed,
+        ),
     }
 
 
@@ -610,7 +618,7 @@ def main() -> None:
     print(f"predictions: {args.output_csv}")
 
     metrics = {
-        "schema_version": 4,
+        "schema_version": 5,
         "complete": True,
         "profile": profile_record(args.profile),
         "mt_standardization": profile["mt_standardization"],
