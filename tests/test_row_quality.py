@@ -27,6 +27,13 @@ from support import mt_contract_fields
 
 
 class RowQualityTests(unittest.TestCase):
+    def test_cjk_lookalikes_fold_without_changing_other_text(self) -> None:
+        for lookalike, ordinary in (("\u2f64", "用"), ("\u2f6f", "石"), ("\u2f75", "竹"), ("\uf9f4", "林")):
+            result = normalize_text(f"我{lookalike}，（ＡＢ）")
+            self.assertEqual(result.text, f"我{ordinary}，（ＡＢ）")
+            self.assertEqual(result.transformations, ("fold_cjk_radicals",))
+        self.assertEqual(normalize_text("用石竹").transformations, ())
+
     def test_cleaning_preserves_parentheses_and_structural_sentence_type(self) -> None:
         self.assertEqual(normalize_text("  It is good (today).  ").text, "It is good (today).")
         frame = pd.DataFrame(

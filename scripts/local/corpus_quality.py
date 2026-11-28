@@ -24,6 +24,8 @@ from text_units import (  # noqa: E402
 
 WHITESPACE_RE = re.compile(r"\s+")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+# PDF extraction substitutes these look-alikes for ordinary Han characters.
+CJK_LOOKALIKE_RE = re.compile(r"[\u2E80-\u2EFF\u2F00-\u2FDF\uF900-\uFAFF]")
 KANA_HANGUL_RE = re.compile(r"[\u3040-\u30FF\uAC00-\uD7AF]")
 LATIN_RE = re.compile(r"[A-Za-z\u00C0-\u024F]")
 URL_RE = re.compile(r"(?:https?://|www\.)", re.IGNORECASE)
@@ -193,6 +195,12 @@ def normalize_text(value: object) -> TextNormalization:
     if unescaped != text:
         transformations.append("html_unescape")
         text = unescaped
+    # Fold before NFC, which would otherwise absorb most compatibility
+    # ideographs into its own count. NFKC is applied to these characters only.
+    folded = CJK_LOOKALIKE_RE.sub(lambda match: unicodedata.normalize("NFKC", match.group()), text)
+    if folded != text:
+        transformations.append("fold_cjk_radicals")
+        text = folded
     normalized = unicodedata.normalize("NFC", text)
     if normalized != text:
         transformations.append("unicode_nfc")
