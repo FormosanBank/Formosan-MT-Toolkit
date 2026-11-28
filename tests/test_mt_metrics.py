@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import json
 import random
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import bootstrap_predictions
 import numpy as np
 import pandas as pd
-from compare_predictions import add_delta_labels, delta_label, format_report, paired_predictions
+from compare_predictions import (
+    add_delta_labels,
+    compare_systems,
+    delta_label,
+    format_report,
+    paired_predictions,
+)
 from evaluate_directional import group_scores, score_predictions
 from mt_metrics import (
     METRIC_NAMES,
@@ -33,6 +43,29 @@ def synthetic_corpus(size: int, error_rate: float, seed: int) -> tuple[list[str]
     ]
     languages = [("ami", "tay", "bnn")[index % 3] for index in range(size)]
     return hypotheses, references, languages
+
+
+def prediction_frame(
+    hypotheses: list[str],
+    references: list[str],
+    *,
+    sources: list[str],
+    length_bins: list[str],
+) -> pd.DataFrame:
+    """Build the prediction columns that score_predictions reads."""
+    return pd.DataFrame(
+        {
+            "lang_code": [("ami", "tay", "bnn")[index % 3] for index in range(len(references))],
+            "source_corpus": sources,
+            "dialect": "Coastal",
+            "length_bin": length_bins,
+            "src": references,
+            "ref": references,
+            "hyp_default": hypotheses,
+            "hyp_oracle": references,
+        },
+        index=range(900, 900 + len(references)),
+    )
 
 
 class SentenceStatisticsTests(unittest.TestCase):
@@ -157,6 +190,117 @@ class SentenceStatisticsTests(unittest.TestCase):
         )
         self.assertEqual(skipped["bootstrap_95_ci"]["status"], "skipped")
 
+    def test_source_balanced_macro_weights_sources_equally(self) -> None:
+        large_hypotheses, large_references, _ = synthetic_corpus(80, 0.2, seed=20)
+        small_hypotheses, small_references, _ = synthetic_corpus(30, 0.6, seed=21)
+        tiny_hypotheses, tiny_references, _ = synthetic_corpus(10, 0.5, seed=22)
+        hypotheses = large_hypotheses + small_hypotheses + tiny_hypotheses
+        references = large_references + small_references + tiny_references
+        predictions = prediction_frame(
+            hypotheses,
+            references,
+            sources=["large"] * 80 + ["small"] * 30 + ["tiny"] * 10,
+            length_bins=["017_032"] * len(references),
+        )
+        report = score_predictions(
+            predictions,
+            ["default"],
+            lowercase=False,
+            bleu_tokenize="13a",
+            bootstrap_samples=40,
+            bootstrap_seed=11,
+        )
+        section = report["macro_by_source_corpus"]
+        self.assertEqual((section["status"], section["groups"], section["min_segments"]), ("complete", 2, 30))
+        expected = np.mean(
+            [
+                score_translations(large_hypotheses, large_references)["chrF++"],
+                score_translations(small_hypotheses, small_references)["chrF++"],
+            ]
+        )
+        self.assertAlmostEqual(section["chrF++"], expected)
+        self.assertNotAlmostEqual(section["chrF++"], report["global"]["chrF++"], delta=1e-6)
+        confidence = section["bootstrap_95_ci"]
+        self.assertEqual((confidence["status"], confidence["samples"], confidence["seed"]), ("complete", 40, 11))
+        self.assertLessEqual(confidence["metrics"]["chrF++"]["lower"], section["chrF++"])
+        self.assertGreaterEqual(confidence["metrics"]["chrF++"]["upper"], section["chrF++"])
+        self.assertIn("tiny", report["by_source_corpus"])
+
+    def test_source_balanced_macro_skips_when_every_source_is_small(self) -> None:
+        hypotheses, references, _ = synthetic_corpus(30, 0.4, seed=23)
+        predictions = prediction_frame(
+            hypotheses,
+            references,
+            sources=["first"] * 10 + ["second"] * 10 + ["third"] * 10,
+            length_bins=["004_008"] * 30,
+        )
+        report = score_predictions(
+            predictions,
+            ["default"],
+            lowercase=False,
+            bleu_tokenize="13a",
+            bootstrap_samples=20,
+            bootstrap_seed=5,
+        )
+        self.assertEqual(
+            report["macro_by_source_corpus"],
+            {
+                "status": "skipped",
+                "groups": 0,
+                "min_segments": 30,
+                "reason": "no stratum reaches the minimum size",
+            },
+        )
+
+    def test_long_sentence_summary_matches_top_length_bin(self) -> None:
+        hypotheses, references, _ = synthetic_corpus(90, 0.4, seed=24)
+        length_bins = ["033_plus"] * 40 + ["017_032"] * 30 + ["004_008"] * 20
+        predictions = prediction_frame(
+            hypotheses,
+            references,
+            sources=["ePark"] * 90,
+            length_bins=length_bins,
+        )
+        report = score_predictions(
+            predictions,
+            ["default"],
+            lowercase=False,
+            bleu_tokenize="13a",
+            bootstrap_samples=40,
+            bootstrap_seed=12,
+        )
+        section = report["long_sentences"]
+        self.assertEqual((section["status"], section["length_bin"], section["segments"]), ("complete", "033_plus", 40))
+        top = report["by_length_bin"]["033_plus"]
+        for name in METRIC_NAMES:
+            self.assertAlmostEqual(section[name], top[name])
+        self.assertAlmostEqual(section["exact_match_rate"], top["exact_match_rate"])
+        self.assertEqual(top["samples"], 40)
+        confidence = section["bootstrap_95_ci"]
+        self.assertEqual((confidence["status"], confidence["samples"]), ("complete", 40))
+        self.assertLessEqual(confidence["metrics"]["chrF++"]["lower"], section["chrF++"])
+
+    def test_long_sentence_summary_reports_an_empty_top_bin(self) -> None:
+        hypotheses, references, _ = synthetic_corpus(30, 0.4, seed=25)
+        predictions = prediction_frame(
+            hypotheses,
+            references,
+            sources=["ePark"] * 30,
+            length_bins=["017_032"] * 15 + ["004_008"] * 15,
+        )
+        report = score_predictions(
+            predictions,
+            ["default"],
+            lowercase=False,
+            bleu_tokenize="13a",
+            bootstrap_samples=20,
+            bootstrap_seed=6,
+        )
+        section = report["long_sentences"]
+        self.assertEqual((section["status"], section["length_bin"], section["segments"]), ("empty", "033_plus", 0))
+        self.assertNotIn("chrF++", section)
+        self.assertEqual(section["bootstrap_95_ci"]["status"], "skipped")
+
 
 class BootstrapTests(unittest.TestCase):
     def test_intervals_are_deterministic_and_contain_the_estimate(self) -> None:
@@ -245,14 +389,26 @@ class BootstrapTests(unittest.TestCase):
 
 
 class PredictionComparisonTests(unittest.TestCase):
-    def write_predictions(self, directory: Path, name: str, references: list[str], shuffle: bool = False) -> Path:
+    def write_predictions(
+        self,
+        directory: Path,
+        name: str,
+        references: list[str],
+        *,
+        hypotheses: list[str] | None = None,
+        sources: list[str] | None = None,
+        length_bins: list[str] | None = None,
+        shuffle: bool = False,
+    ) -> Path:
         frame = pd.DataFrame(
             {
                 "row_id": [f"row-{index}" for index in range(len(references))],
-                "lang_code": ["ami", "tay"] * (len(references) // 2),
+                "lang_code": [("ami", "tay")[index % 2] for index in range(len(references))],
                 "direction": "f2en",
                 "ref": references,
-                "hyp_default": references,
+                "hyp_default": references if hypotheses is None else hypotheses,
+                "source_corpus": ["ePark"] * len(references) if sources is None else sources,
+                "length_bin": ["004_008"] * len(references) if length_bins is None else length_bins,
             }
         )
         if shuffle:
@@ -309,4 +465,106 @@ class PredictionComparisonTests(unittest.TestCase):
         self.assertIn("| Macro average over languages |", table)
         self.assertIn("| `tay` |", table)
         self.assertIn("*", table.splitlines()[2])
+
+    def test_comparison_reports_source_macro_and_long_sentences(self) -> None:
+        weak, references, _ = synthetic_corpus(110, 0.5, seed=26)
+        strong, _, _ = synthetic_corpus(110, 0.2, seed=26)
+        sources = ["large"] * 50 + ["second"] * 50 + ["tiny"] * 10
+        length_bins = ["033_plus"] * 40 + ["017_032"] * 40 + ["004_008"] * 30
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            baseline, system = paired_predictions(
+                self.write_predictions(
+                    directory,
+                    "baseline.csv",
+                    references,
+                    hypotheses=weak,
+                    sources=sources,
+                    length_bins=length_bins,
+                ),
+                self.write_predictions(
+                    directory,
+                    "system.csv",
+                    references,
+                    hypotheses=strong,
+                    sources=sources,
+                    length_bins=length_bins,
+                ),
+            )
+        report = compare_systems(baseline, system, lowercase=False, samples=40, seed=6)
+        macro = report["macro_by_source_corpus"]
+        self.assertEqual((macro["status"], macro["groups"], macro["min_segments"]), ("complete", 2, 30))
+        self.assertAlmostEqual(macro["chrF++"]["delta"], macro["chrF++"]["system"] - macro["chrF++"]["baseline"])
+        self.assertIn("label", macro["chrF++"])
+        long_sentences = report["long_sentences"]
+        self.assertEqual((long_sentences["status"], long_sentences["segments"]), ("complete", 40))
+        self.assertAlmostEqual(
+            long_sentences["chrF++"]["delta"],
+            long_sentences["chrF++"]["system"] - long_sentences["chrF++"]["baseline"],
+        )
+        self.assertIn("label", long_sentences["chrF++"])
+        table = format_report(report)
+        self.assertIn("| Macro average over source corpora (2 groups) |", table)
+        self.assertIn("| Long sentences (033_plus, n=40) |", table)
+
+    def test_comparison_reports_an_empty_long_slice(self) -> None:
+        hypotheses, references, _ = synthetic_corpus(40, 0.4, seed=27)
+        length_bins = ["017_032"] * 20 + ["004_008"] * 20
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            baseline, system = paired_predictions(
+                self.write_predictions(directory, "baseline.csv", references, length_bins=length_bins),
+                self.write_predictions(
+                    directory,
+                    "system.csv",
+                    references,
+                    hypotheses=hypotheses,
+                    length_bins=length_bins,
+                ),
+            )
+        report = compare_systems(baseline, system, lowercase=False, samples=20, seed=7)
+        self.assertEqual(
+            report["long_sentences"],
+            {"status": "empty", "length_bin": "033_plus", "segments": 0},
+        )
+        self.assertNotIn("Long sentences", format_report(report))
+
+
+class BootstrapPredictionsTests(unittest.TestCase):
+    def test_report_gains_source_macro_and_long_sentence_intervals(self) -> None:
+        hypotheses, references, _ = synthetic_corpus(60, 0.4, seed=28)
+        predictions = prediction_frame(
+            hypotheses,
+            references,
+            sources=["ePark"] * 60,
+            length_bins=["033_plus"] * 20 + ["017_032"] * 20 + ["004_008"] * 20,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            predictions_path = directory / "predictions.csv"
+            metrics_path = directory / "metrics.json"
+            predictions.to_csv(predictions_path, index=False)
+            metrics_path.write_text(
+                json.dumps({"complete": True, "samples": 60, "lowercase_bleu": False, "bleu_tokenize": "13a"}),
+                encoding="utf-8",
+            )
+            argv = [
+                "bootstrap_predictions.py",
+                "--predictions",
+                str(predictions_path),
+                "--metrics",
+                str(metrics_path),
+                "--samples",
+                "10",
+                "--seed",
+                "3",
+            ]
+            with mock.patch.object(sys, "argv", argv):
+                bootstrap_predictions.main()
+            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        self.assertEqual(metrics["bootstrap_95_ci"]["status"], "complete")
+        self.assertEqual(metrics["macro_by_source_corpus"]["status"], "complete")
+        self.assertEqual(metrics["macro_by_source_corpus"]["groups"], 1)
+        self.assertEqual(metrics["long_sentences"]["segments"], 20)
+        self.assertEqual(metrics["long_sentences"]["bootstrap_95_ci"]["samples"], 10)
 

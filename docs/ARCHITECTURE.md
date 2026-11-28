@@ -246,6 +246,22 @@ pair therefore tends to stay on the same side of the split when a corpus is
 rebuilt with new data, and between the public and private corpora. Single-row leakage groups fill each quota exactly; a larger group
 moves as a unit and is used only when single rows cannot reach the quota.
 
+`--tiers in_domain_hard,heldout_source` adds an optional evaluation tier. For
+each language it withholds whole `source_corpus` roots chosen from metadata
+counts: a source qualifies when it has at least 100 human sentence pairs and at
+most 15% of the language total, and qualifying sources are taken in a seeded
+order until the withheld total reaches the language test ratio. Withheld
+sources leave train and validation; their eligible human sentences become the
+tier's test set. A withheld test row that near-duplicates a validation row is
+excluded, and a training row that near-duplicates a withheld test row is
+excluded with its leakage group. A sentence with an exact or one-edit copy in
+another source is never used as test. The tier does not run
+the TAME-MT exposure audit, and training does not accept its validation report
+yet. A language with no qualifying source is
+recorded as skipped. The tier writes its own CSV and report, and
+`report_all_tiers.json` records the chosen sources. The default `--tiers`
+value is unchanged, so existing output is byte-identical.
+
 `config/corpus_pipeline.json` is the canonical split policy. Corpus builds,
 independent validation, and model profiles load the same values; profile drift
 fails before training.
@@ -390,8 +406,10 @@ weights.
 dialect tags are the headline score; oracle dialect tags are a separate
 diagnostic. Reports lead with chrF++ and include BLEU, chrF2, TER, sacreBLEU signatures,
 exact/empty/length diagnostics, and language/source/dialect/length slices.
-They give both the pooled score and the macro average over languages, each
-with language-stratified bootstrap confidence intervals.
+They give the pooled score and the macro average over languages, each with a
+language-stratified bootstrap confidence interval. A source-balanced macro over
+corpora with at least 30 test segments uses source-stratified intervals, and a
+long-sentence summary covers the top source-length bin.
 
 `mt_metrics.py` extracts per-sentence sufficient statistics once per
 hypothesis set. Slices, resamples, and `compare_predictions.py`, the paired

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from build_context import (
+    MONOLINGUAL_DIR,
     PROJECT_ROOT,
     BuildPaths,
     build_cache_path,
@@ -39,6 +40,11 @@ from stage_cache import (
 
 PYTHON = sys.executable
 PIPELINE_CONFIG = load_pipeline_config()
+HELDOUT_TIER = PIPELINE_CONFIG["splits"]["heldout_source_tier"]["tier"]
+
+
+def requested_tiers(value: str) -> set[str]:
+    return {tier.strip() for tier in value.split(",") if tier.strip()}
 
 
 @dataclass(frozen=True)
@@ -210,6 +216,61 @@ def run_analysis_job(
         out_dir / "exposure_in_domain_hard.json",
         stage=f"{job.target_lang} TAME-MT exposure audit",
     )
+    if HELDOUT_TIER in requested_tiers(args.tiers):
+        heldout_file = out_dir / f"big_corpus_{job.short}_{HELDOUT_TIER}.csv"
+        if not args.dry_run:
+            if not heldout_file.exists():
+                raise SystemExit(
+                    f"Held-out source split builder did not produce {heldout_file}"
+                )
+            replace_with_hardlink(
+                heldout_file,
+                corpus_dir / heldout_file.name,
+            )
+            run_stage(
+                [
+                    PYTHON,
+                    str(
+                        script(
+                            "formosan_mt_experiments/scripts/validate_experiment.py"
+                        )
+                    ),
+                    "--input",
+                    str(heldout_file),
+                    "--target-col",
+                    job.target_col,
+                    "--target-lang",
+                    job.target_lang,
+                    "--min-test-rows",
+                    str(args.min_test_rows),
+                    "--min-validate-rows",
+                    str(args.min_validate_rows),
+                    "--ngram-jaccard-threshold",
+                    str(args.ngram_jaccard_threshold),
+                    "--min-formosan-tokens",
+                    str(args.min_formosan_tokens),
+                    "--min-target-tokens",
+                    str(args.min_target_tokens),
+                    "--min-combined-tokens",
+                    str(args.min_combined_tokens),
+                    "--min-punctuated-combined-tokens",
+                    str(args.min_punctuated_combined_tokens),
+                    "--max-eval-units-per-side",
+                    str(args.max_eval_units_per_side),
+                    "--heldout-source-report",
+                    str(out_dir / f"report_{HELDOUT_TIER}.json"),
+                    "--report",
+                    str(out_dir / f"validation_{HELDOUT_TIER}.json"),
+                ],
+                label=f"Validate {job.target_lang} held-out source tier",
+                log_path=stage_log(paths, f"validate_{job.short}_heldout"),
+                verbose=args.verbose,
+                quiet=quiet,
+            )
+            require_json_manifest(
+                out_dir / f"validation_{HELDOUT_TIER}.json",
+                stage=f"{job.target_lang} held-out source validation",
+            )
     return format_split_summary(out_dir, job.target_lang.title())
 
 
@@ -235,7 +296,7 @@ def export_monolingual_corpora(
         "--split-root",
         str(output_root),
         "--output-dir",
-        str(corpus_dir),
+        str(corpus_dir / MONOLINGUAL_DIR),
         "--manifest",
         str(manifest),
     ]
@@ -296,7 +357,10 @@ def analysis_stage_key(
             script("formosan_mt_experiments/scripts/experiment_config.py"),
             script("formosan_mt_experiments/scripts/mt_common.py"),
             script("formosan_mt_experiments/scripts/split_allocation.py"),
+            script("formosan_mt_experiments/scripts/split_cli.py"),
+            script("formosan_mt_experiments/scripts/split_reporting.py"),
             script("formosan_mt_experiments/scripts/split_similarity.py"),
+            script("formosan_mt_experiments/scripts/validation_policy.py"),
             script("formosan_mt_experiments/scripts/validation_similarity.py"),
             script("scripts/shared/columnar_io.py"),
             script("scripts/shared/reproducibility.py"),
@@ -331,6 +395,10 @@ def build_hard_splits(
         remove_path(output_root)
         remove_path(corpus_dir / "big_corpus_en_in_domain_hard.csv")
         remove_path(corpus_dir / "big_corpus_zh_in_domain_hard.csv")
+        remove_path(corpus_dir / f"big_corpus_en_{HELDOUT_TIER}.csv")
+        remove_path(corpus_dir / f"big_corpus_zh_{HELDOUT_TIER}.csv")
+        remove_path(corpus_dir / MONOLINGUAL_DIR)
+        remove_path(corpus_dir / "monolingual_export.json")
     jobs = [
         AnalysisJob(
             "english",
@@ -395,8 +463,16 @@ def build_hard_splits(
                 *output_root.rglob("*"),
                 corpus_dir / "big_corpus_en_in_domain_hard.csv",
                 corpus_dir / "big_corpus_zh_in_domain_hard.csv",
-                *sorted(corpus_dir.glob("monolingual_*.csv")),
+                *sorted((corpus_dir / MONOLINGUAL_DIR).glob("*.csv")),
                 corpus_dir / "monolingual_export.json",
+                *(
+                    [
+                        corpus_dir / f"big_corpus_en_{HELDOUT_TIER}.csv",
+                        corpus_dir / f"big_corpus_zh_{HELDOUT_TIER}.csv",
+                    ]
+                    if HELDOUT_TIER in requested_tiers(args.tiers)
+                    else []
+                ),
             ],
             "build",
         )

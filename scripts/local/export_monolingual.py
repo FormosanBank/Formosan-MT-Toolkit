@@ -74,34 +74,40 @@ def read_csv(path: Path) -> pd.DataFrame:
 
 
 def evaluation_keys(split_root: Path) -> tuple[dict[str, set[str]], dict[str, int]]:
-    """Return normalized Formosan text held out by either target split."""
+    """Return normalized Formosan text held out by any tier of either target."""
+    splits = load_pipeline_config()["splits"]
+    headline = splits["headline_tier"]
     keys: dict[str, set[str]] = {}
     counts: dict[str, int] = {}
     for short, target in (("en", "english"), ("zh", "chinese")):
-        path = split_root / f"splits_{short}_v1" / f"big_corpus_{short}_in_domain_hard.csv"
-        if not path.is_file():
-            raise SystemExit(
-                f"Monolingual export requires the {target} hard split: {path}"
+        counts[target] = 0
+        for tier in (headline, splits["heldout_source_tier"]["tier"]):
+            path = split_root / f"splits_{short}_v1" / f"big_corpus_{short}_{tier}.csv"
+            if not path.is_file():
+                if tier != headline:
+                    continue
+                raise SystemExit(
+                    f"Monolingual export requires the {target} hard split: {path}"
+                )
+            frame = read_csv_or_columnar(
+                path,
+                columns=["lang_code", "formosan_sentence", "split"],
+                dtype=str,
+                keep_default_na=False,
+                na_filter=False,
+                encoding="utf-8-sig",
             )
-        frame = read_csv_or_columnar(
-            path,
-            columns=["lang_code", "formosan_sentence", "split"],
-            dtype=str,
-            keep_default_na=False,
-            na_filter=False,
-            encoding="utf-8-sig",
-        )
-        held_out = frame["split"].astype(str).str.strip().str.lower().isin(EVAL_SPLITS)
-        for language, text in zip(
-            frame.loc[held_out, "lang_code"].astype(str),
-            frame.loc[held_out, "formosan_sentence"].astype(str),
-            strict=True,
-        ):
-            code = language.strip().lower()
-            key = exposure_key(text)
-            if code and key:
-                keys.setdefault(code, set()).add(key)
-        counts[target] = int(held_out.sum())
+            held_out = frame["split"].astype(str).str.strip().str.lower().isin(EVAL_SPLITS)
+            for language, text in zip(
+                frame.loc[held_out, "lang_code"].astype(str),
+                frame.loc[held_out, "formosan_sentence"].astype(str),
+                strict=True,
+            ):
+                code = language.strip().lower()
+                key = exposure_key(text)
+                if code and key:
+                    keys.setdefault(code, set()).add(key)
+            counts[target] += int(held_out.sum())
     return keys, counts
 
 
@@ -139,9 +145,14 @@ def export_language(
     for source_row in frame.to_dict("records"):
         normalized = normalize_text(source_row["formosan_sentence"])
         row = dict(source_row)
-        row["formosan_raw"] = normalized.text
+        row["formosan_raw"] = str(source_row["formosan_sentence"])
         row["formosan_transformations"] = "|".join(normalized.transformations)
         row["formosan_sentence"] = normalized.text
+        status = str(row["mt_normalization_status"]).strip().lower()
+        if status != "accepted":
+            detail = str(row.get("mt_normalization_reason") or "").strip() or status or "missing"
+            reason_counts_by_row[f"quarantine:mt_standard:{detail}"] += 1
+            continue
         if row["formosan_sentence"] != str(row["formosan_mt_standard"]):
             reason_counts_by_row["quarantine:mt_standard_alias_mismatch"] += 1
             continue
@@ -237,7 +248,7 @@ def main() -> None:
             output_dir / f"monolingual_{code}.csv",
             keys_by_language.get(code, set()),
             keep_redactions=args.keep_redactions,
-            max_units_per_side=config["cleaning"]["max_units_per_side"],
+            max_units_per_side=config["cleaning"]["max_training_units_per_side"],
         )
         languages[code] = report
     manifest_path = args.manifest or output_dir / "monolingual_export.json"

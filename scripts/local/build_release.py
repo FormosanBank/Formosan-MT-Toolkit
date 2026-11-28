@@ -11,6 +11,7 @@ from pathlib import Path
 
 from build_context import (
     EXACT_BIBLE_REPOS,
+    MONOLINGUAL_DIR,
     PROJECT_ROOT,
     BuildPaths,
     pivot_read_cache_dirs,
@@ -166,7 +167,7 @@ def build_artifact_manifest(
         "big_corpus_zh_in_domain_hard": final_corpus_dir
         / "big_corpus_zh_in_domain_hard.csv",
     }
-    for path in sorted(final_corpus_dir.glob("monolingual_*.csv")):
+    for path in sorted((final_corpus_dir / MONOLINGUAL_DIR).glob("*.csv")):
         artifact_paths[path.name] = path
     for split_dir in (
         paths.split_root / "splits_en_v1",
@@ -217,6 +218,16 @@ def package_training_provenance(paths: BuildPaths, final_corpus_dir: Path) -> Pa
         / "splits_zh_v1"
         / "exposure_in_domain_hard.json",
     }
+    heldout_tier = PIPELINE_CONFIG["splits"]["heldout_source_tier"]["tier"]
+    for short in ("en", "zh"):
+        split_dir = paths.split_root / f"splits_{short}_v1"
+        for source_name, prefix in (
+            (f"report_{heldout_tier}.json", "report"),
+            (f"validation_{heldout_tier}.json", "validate"),
+        ):
+            source = split_dir / source_name
+            if source.is_file():
+                sources[f"{prefix}_{short}_{heldout_tier}.json"] = source
     for prepared_dir in sorted(paths.root.glob("prepared_*")):
         language = prepared_dir.name.removeprefix("prepared_")
         for source_name, prefix in (
@@ -330,7 +341,7 @@ def write_manifest(
     }
     if args.with_pivot:
         stage_paths["pivot"] = paths.processed_dir / "pivot" / "pivot_manifest.json"
-    if not args.skip_hard_splits:
+    if not args.skip_hard_splits and any(paths.raw_dir.glob("monolingual_*.csv")):
         stage_paths["monolingual_export"] = (
             final_corpus_dir / "monolingual_export.json"
         )

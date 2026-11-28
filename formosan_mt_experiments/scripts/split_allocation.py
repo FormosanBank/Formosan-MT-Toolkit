@@ -51,6 +51,78 @@ def selection_priorities(pair_keys: pd.Series, seed: int) -> pd.Series:
     )
 
 
+def select_withheld_sources(
+    frame: pd.DataFrame,
+    *,
+    seed: int,
+    target_fractions: dict[str, float],
+    min_source_human_sentence_pairs: int,
+    max_source_human_sentence_fraction: float,
+) -> dict[str, dict]:
+    """Select whole source corpora to hold out for each language.
+
+    A source qualifies when it contributes at least
+    ``min_source_human_sentence_pairs`` human sentence pairs and at most
+    ``max_source_human_sentence_fraction`` of the language total. Qualified
+    sources are taken in a seeded order until the withheld total reaches the
+    language test ratio, so the tier keeps a reproducible source mix.
+    """
+    sentence = frame["row_type"].astype(str).str.casefold().eq("sentence")
+    human_sentences = frame[~train_only_rows(frame) & sentence]
+    selection: dict[str, dict] = {}
+    for language, language_frame in human_sentences.groupby("lang_code", sort=True):
+        language_key = str(language)
+        total = len(language_frame)
+        counts = language_frame.groupby("_source_corpus", sort=True).size()
+        max_rows = math.floor(total * max_source_human_sentence_fraction)
+        target_rows = math.ceil(total * target_fractions.get(language_key, 0.0))
+        eligible = {
+            str(source): int(count)
+            for source, count in counts.items()
+            if min_source_human_sentence_pairs <= int(count) <= max_rows
+        }
+        order = sorted(
+            eligible,
+            key=lambda source: (
+                int.from_bytes(
+                    hashlib.blake2b(
+                        f"{seed}␟{language_key}␟{source}".encode(),
+                        digest_size=8,
+                    ).digest(),
+                    "big",
+                ),
+                source,
+            ),
+        )
+        sources: dict[str, dict] = {}
+        withheld_rows = 0
+        for rank, source in enumerate(order):
+            if withheld_rows >= target_rows:
+                break
+            sources[source] = {
+                "human_sentence_pairs": eligible[source],
+                "selection_rank": rank,
+            }
+            withheld_rows += eligible[source]
+        selection[language_key] = {
+            "language_human_sentence_pairs": total,
+            "target_fraction": target_fractions.get(language_key, 0.0),
+            "target_rows": target_rows,
+            "withheld_human_sentence_pairs": withheld_rows,
+            "sources": sources,
+        }
+    return selection
+
+
+def withheld_source_pairs(selection: dict[str, dict]) -> set[tuple[str, str]]:
+    """Return the ``(language, source_corpus)`` pairs held out by a selection."""
+    return {
+        (language, source)
+        for language, values in selection.items()
+        for source in values["sources"]
+    }
+
+
 def split_targets(
     human_rows: int,
     eligible_total: int,

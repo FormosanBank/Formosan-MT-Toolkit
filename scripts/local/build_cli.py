@@ -268,6 +268,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--tiers",
         default=PIPELINE_CONFIG["splits"]["headline_tier"],
+        help=(
+            "Comma-separated tiers. in_domain_hard is required; "
+            "heldout_source is optional."
+        ),
     )
     args = parser.parse_args()
     if args.fetch_workers < 1:
@@ -292,10 +296,18 @@ def parse_args() -> argparse.Namespace:
         raise SystemExit("--ngram-jaccard-threshold must be in [0.5, 1.0]")
     if not 0 <= args.source_ratio_tolerance <= 1.0:
         raise SystemExit("--source-ratio-tolerance must be in [0, 1]")
-    if args.tiers != PIPELINE_CONFIG["splits"]["headline_tier"]:
+    headline_tier = PIPELINE_CONFIG["splits"]["headline_tier"]
+    heldout_tier = PIPELINE_CONFIG["splits"]["heldout_source_tier"]["tier"]
+    requested_tiers = {
+        value.strip() for value in args.tiers.split(",") if value.strip()
+    }
+    if (
+        requested_tiers - {headline_tier, heldout_tier}
+        or headline_tier not in requested_tiers
+    ):
         raise SystemExit(
-            "Corpus pipeline v3 supports only "
-            f"--tiers {PIPELINE_CONFIG['splits']['headline_tier']}"
+            "Corpus pipeline v3 supports --tiers "
+            f"{headline_tier} with optional {heldout_tier}"
         )
     if len(args.qc_revision) != 40 or any(
         character not in "0123456789abcdef" for character in args.qc_revision.lower()
