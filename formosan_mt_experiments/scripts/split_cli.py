@@ -71,7 +71,10 @@ def parse_split_args() -> argparse.Namespace:
     parser.add_argument(
         "--tiers",
         default=TIER,
-        help="Compatibility option; only in_domain_hard is supported.",
+        help=(
+            "Comma-separated tiers. in_domain_hard is required; "
+            "heldout_source is optional."
+        ),
     )
     args = parser.parse_args()
     ratios = target_split_ratios(
@@ -108,6 +111,14 @@ def parse_validation_args() -> argparse.Namespace:
         "--split-report",
         type=Path,
         help="Original hard-split report used to validate human-corpus targets.",
+    )
+    parser.add_argument(
+        "--heldout-source-report",
+        type=Path,
+        help=(
+            "Held-out source tier report. When set, validates the tier rule "
+            "instead of the in-domain ratio gates."
+        ),
     )
     parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--direction", choices=direction_choices())
