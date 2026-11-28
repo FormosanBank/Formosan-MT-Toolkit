@@ -22,8 +22,20 @@ RESAMPLE_BLOCK_CELLS = 4_000_000
 # A source corpus needs this many test segments to weigh equally in the
 # source-balanced macro average.
 MIN_SOURCE_SEGMENTS = 30
-# The top source-length bin assigned by evaluate_directional.length_bin.
+# The top source-length bin assigned by length_bin.
 TOP_LENGTH_BIN = "033_plus"
+
+
+def length_bin(tokens: int) -> str:
+    if tokens <= 3:
+        return "001_003"
+    if tokens <= 8:
+        return "004_008"
+    if tokens <= 16:
+        return "009_016"
+    if tokens <= 32:
+        return "017_032"
+    return TOP_LENGTH_BIN
 
 
 def bleu_tokenizer_for(direction: str) -> str:

@@ -35,10 +35,10 @@ from mt_common import (
 )
 from mt_metrics import (
     MIN_SOURCE_SEGMENTS,
-    TOP_LENGTH_BIN,
     SentenceStatistics,
     bleu_tokenizer_for,
     bootstrap_confidence_intervals,
+    length_bin,
     long_sentence_report,
     macro_average,
     macro_report,
@@ -115,18 +115,6 @@ def validate_evaluation_contract(
         "run_contract_sha256": stable_hash(run_contract),
         "checkpoint_metadata_sha256": sha256_file(checkpoint_metadata_path),
     }
-
-
-def length_bin(tokens: int) -> str:
-    if tokens <= 3:
-        return "001_003"
-    if tokens <= 8:
-        return "004_008"
-    if tokens <= 16:
-        return "009_016"
-    if tokens <= 32:
-        return "017_032"
-    return TOP_LENGTH_BIN
 
 
 def lexical_units(text: object, is_chinese: bool) -> list[str]:
