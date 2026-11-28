@@ -246,10 +246,19 @@ Each report contains:
 
 - `global`: all test rows pooled. Large languages dominate this number.
 - `macro_by_language`: the unweighted average of the per-language scores.
+- `macro_by_source_corpus`: the unweighted average over source corpora with at
+  least 30 test segments. Smaller sources stay in `by_source_corpus` but do
+  not enter the average.
 - `by_language`, `by_source_corpus`, `by_dialect`, and `by_length_bin`.
+- `long_sentences`: the top source-length bin (`033_plus`, over 32 tokens), with
+  its segment count and 95% interval.
 - `bootstrap_95_ci`: 95% intervals, resampled within each language, for the
   pooled score, the macro average, and every language. The Slurm flight
   requests 1,000 samples; set `BOOTSTRAP_SAMPLES=0` to skip them.
+
+`macro_by_source_corpus` and `long_sentences` carry their own bootstrap
+intervals. `bootstrap_predictions.py` fills them, along with `bootstrap_95_ci`,
+when a report was scored with zero samples.
 
 Add intervals to an older report without rerunning generation:
 
@@ -274,9 +283,12 @@ python scripts/compare_predictions.py \
 Both files must come from the same corpus build and direction; mismatched test
 rows or references are refused. The report gives the difference in each metric
 (system minus baseline), its 95% interval, and a two-sided paired bootstrap
-p-value for the pooled corpus, the macro average, and each language. Use it for
-model-size, model-family, and seed comparisons before claiming one system is
-better.
+p-value for the pooled corpus, the macro average over languages, the
+source-balanced macro average, the long-sentence slice, and each language. Use
+it for model-size, model-family, and seed comparisons before claiming one
+system is better. The source-balanced average weights each source corpus with
+at least 30 test segments equally; the long-sentence slice is the `033_plus`
+source-length bin. Both are also scored and labeled like the other scopes.
 
 Each chrF++ difference also gets a size label:
 
