@@ -683,3 +683,229 @@ def validate_splits(
         "validate_test_length_failures": length_balance_failures,
         "ngram_jaccard_threshold": ngram_threshold,
     }
+
+
+def validate_heldout_sources(
+    frame: pd.DataFrame,
+    *,
+    target_col: str,
+    withheld_sources: dict[str, dict],
+    min_source_human_sentence_pairs: int,
+    max_source_human_sentence_fraction: float,
+    ngram_threshold: float,
+    min_formosan_tokens: int = SPLIT_DEFAULTS["min_formosan_tokens"],
+    min_target_tokens: int = SPLIT_DEFAULTS["min_target_tokens"],
+    min_combined_tokens: int = SPLIT_DEFAULTS["min_combined_tokens"],
+    min_punctuated_combined_tokens: int = SPLIT_DEFAULTS[
+        "min_punctuated_combined_tokens"
+    ],
+    max_eval_units_per_side: int = SPLIT_DEFAULTS["max_eval_units_per_side"],
+) -> dict[str, object]:
+    """Verify the held-out source tier rule from the emitted CSV.
+
+    The tier trains and validates on the remaining sources and scores the
+    withheld sources as test. This check fails when a withheld source reaches
+    train or validation, when another source reaches test, when a withheld
+    source falls outside the size bounds, when sources are withheld but no test
+    rows remain, or when leakage survives between splits. A single withheld
+    source with no eligible test rows is reported but is not a failure.
+    """
+    target_language = (
+        "chinese" if target_col == "chinese_sentence" else "english"
+    )
+    normalized = add_normalized_columns(
+        frame,
+        target_col=target_col,
+        target_lang=target_language,
+    )
+    keyed = add_validation_keys(normalized, target_col=target_col)
+    keyed["_source_corpus"] = keyed["source"].map(source_corpus)
+    split = keyed["split"].astype(str).str.strip().str.lower()
+    unknown_splits = sorted(set(split) - {"train", "validate", "test"})
+    withheld_pairs = {
+        (str(language), str(source))
+        for language, values in withheld_sources.items()
+        for source in values.get("sources", {})
+    }
+    withheld = pd.Series(
+        [
+            (language, source) in withheld_pairs
+            for language, source in zip(
+                keyed["lang_code"].astype(str),
+                keyed["_source_corpus"].astype(str),
+                strict=True,
+            )
+        ],
+        index=keyed.index,
+    )
+    test = keyed[split.eq("test")]
+    validate = keyed[split.eq("validate")]
+    train = keyed[split.eq("train")]
+    evaluation = keyed[split.isin(EVAL_SPLITS)]
+
+    withheld_test_counts = (
+        test[withheld.loc[test.index]]
+        .groupby(["lang_code", "_source_corpus"], sort=True)
+        .size()
+    )
+    withheld_test_rows = {
+        (str(language), str(source)): int(count)
+        for (language, source), count in withheld_test_counts.items()
+    }
+    missing_withheld_sources = sorted(
+        f"{language}/{source}"
+        for language, source in withheld_pairs
+        if not withheld_test_rows.get((language, source))
+    )
+    source_size_violations: dict[str, dict[str, object]] = {}
+    for language, values in withheld_sources.items():
+        language_key = str(language)
+        language_total = int(values.get("language_human_sentence_pairs", 0))
+        max_rows = math.floor(
+            language_total * max_source_human_sentence_fraction
+        )
+        for source, record in values.get("sources", {}).items():
+            pairs = int(record.get("human_sentence_pairs", 0))
+            violations: list[str] = []
+            if pairs < min_source_human_sentence_pairs:
+                violations.append("below_minimum_human_sentence_pairs")
+            if language_total and pairs > max_rows:
+                violations.append("above_maximum_language_fraction")
+            if violations:
+                source_size_violations.setdefault(language_key, {})[
+                    str(source)
+                ] = {
+                    "human_sentence_pairs": pairs,
+                    "language_human_sentence_pairs": language_total,
+                    "max_rows": max_rows,
+                    "violations": violations,
+                }
+
+    pivot_origin = keyed.get(
+        "pivot_origin",
+        pd.Series("original", index=keyed.index),
+    ).astype(str)
+    synthetic_eval_rows = int(
+        (pivot_origin.eq("synthetic") & split.isin(EVAL_SPLITS)).sum()
+    )
+    mt_eval_eligible = bool_series(
+        keyed["mt_eval_eligible"],
+        context="held-out source validation input:mt_eval_eligible",
+    )
+    mt_ineligible_eval_rows = int(
+        (~mt_eval_eligible & split.isin(EVAL_SPLITS)).sum()
+    )
+    ambiguous_normalization_eval_rows = int(
+        (
+            keyed["mt_normalization_confidence"].astype(str).eq("ambiguous")
+            & split.isin(EVAL_SPLITS)
+        ).sum()
+    )
+    lexical_eval_rows = int(
+        (
+            keyed["row_type"]
+            .astype(str)
+            .str.lower()
+            .isin({"lexeme", "morpheme"})
+            & split.isin(EVAL_SPLITS)
+        ).sum()
+    )
+    non_sentence_eval_rows = int(
+        (
+            ~keyed["row_type"].astype(str).str.lower().eq("sentence")
+            & split.isin(EVAL_SPLITS)
+        ).sum()
+    )
+    candidate = evaluation_candidate_mask(
+        keyed,
+        min_formosan_tokens=min_formosan_tokens,
+        min_target_tokens=min_target_tokens,
+        min_combined_tokens=min_combined_tokens,
+        min_punctuated_combined_tokens=min_punctuated_combined_tokens,
+        max_eval_units_per_side=max_eval_units_per_side,
+    )
+    lexical_like_eval_rows = int((split.isin(EVAL_SPLITS) & ~candidate).sum())
+    duplicate_pairs = int(keyed["_pair_key"].duplicated().sum())
+
+    formosan_ngram_index = ValidationNgramIndex(
+        keyed,
+        "_formosan_key",
+        by_language=True,
+        threshold=ngram_threshold,
+    )
+    target_ngram_index = ValidationNgramIndex(
+        keyed,
+        "_target_key",
+        by_language=False,
+        threshold=ngram_threshold,
+    )
+    train_eval = pairwise_leakage(
+        train,
+        evaluation,
+        target_by_language=True,
+        formosan_ngram_index=formosan_ngram_index,
+        target_ngram_index=target_ngram_index,
+    )
+    validate_test = pairwise_leakage(
+        test,
+        validate,
+        target_by_language=True,
+        formosan_ngram_index=formosan_ngram_index,
+        target_ngram_index=target_ngram_index,
+    )
+
+    withheld_train_rows = int((withheld & split.eq("train")).sum())
+    withheld_validate_rows = int((withheld & split.eq("validate")).sum())
+    withheld_outside_test_rows = int((withheld & ~split.eq("test")).sum())
+    non_withheld_test_rows = int((~withheld & split.eq("test")).sum())
+    ok = (
+        not unknown_splits
+        and withheld_train_rows == 0
+        and withheld_validate_rows == 0
+        and non_withheld_test_rows == 0
+        and not (withheld_pairs and test.empty)
+        and not source_size_violations
+        and synthetic_eval_rows == 0
+        and mt_ineligible_eval_rows == 0
+        and ambiguous_normalization_eval_rows == 0
+        and lexical_eval_rows == 0
+        and non_sentence_eval_rows == 0
+        and lexical_like_eval_rows == 0
+        and duplicate_pairs == 0
+        and bool(train_eval["ok"])
+        and bool(validate_test["ok"])
+    )
+    return {
+        "ok": ok,
+        "tier": "heldout_source",
+        "unknown_splits": unknown_splits,
+        "withheld_sources": withheld_sources,
+        "withheld_source_train_rows": withheld_train_rows,
+        "withheld_source_validate_rows": withheld_validate_rows,
+        "withheld_source_rows_outside_test": withheld_outside_test_rows,
+        "non_withheld_test_rows": non_withheld_test_rows,
+        "missing_withheld_sources": missing_withheld_sources,
+        "source_size_violations": source_size_violations,
+        "withheld_test_rows_by_source": {
+            language: {
+                source: count
+                for (row_language, source), count in withheld_test_rows.items()
+                if row_language == language
+            }
+            for language in sorted(
+                {language for language, _ in withheld_test_rows}
+            )
+        },
+        "duplicate_pairs": duplicate_pairs,
+        "synthetic_eval_rows": synthetic_eval_rows,
+        "mt_ineligible_eval_rows": mt_ineligible_eval_rows,
+        "ambiguous_normalization_eval_rows": (
+            ambiguous_normalization_eval_rows
+        ),
+        "lexical_eval_rows": lexical_eval_rows,
+        "non_sentence_eval_rows": non_sentence_eval_rows,
+        "lexical_like_eval_rows": lexical_like_eval_rows,
+        "train_evaluation": train_eval,
+        "validate_test": validate_test,
+        "ngram_jaccard_threshold": ngram_threshold,
+    }

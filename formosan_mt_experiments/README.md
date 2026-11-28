@@ -52,6 +52,29 @@ store thousands of independent records in one XML file.
 The local release pipeline also runs per-language TAME-MT exposure checks in
 both translation directions. Tokenizer/model setup consumes training rows only.
 
+## Optional Held-Out Source Tier
+
+Build `big_corpus_<en|zh>_heldout_source.csv` with:
+
+```bash
+python scripts/build_experiment_splits.py \
+  --input <build>/pivot_corpora_final/big_corpus_en.csv \
+  --output-dir <out> \
+  --target-lang english \
+  --tiers in_domain_hard,heldout_source
+```
+
+The tier withholds whole source corpora per language: at least 100 human
+sentence pairs and at most 15% of the language total, taken in seeded order
+until the withheld total reaches the language test ratio. Withheld sources are
+absent from train and validation; their eligible human sentences form the test
+set. Near-duplicate conflicts with the remaining sources are excluded, and a
+language with no qualifying source is recorded as skipped. The report records
+every chosen source and its size. Validate the tier with
+`validate_experiment.py --heldout-source-report report_heldout_source.json`.
+The default `--tiers in_domain_hard` output does not change. The training
+contract and Slurm launchers do not accept this tier yet.
+
 ## Profiles
 
 Three pinned profiles use the same NLLB corpus, tokenizer, sampling,
@@ -246,10 +269,19 @@ Each report contains:
 
 - `global`: all test rows pooled. Large languages dominate this number.
 - `macro_by_language`: the unweighted average of the per-language scores.
+- `macro_by_source_corpus`: the unweighted average over source corpora with at
+  least 30 test segments. Smaller sources stay in `by_source_corpus` but do
+  not enter the average.
 - `by_language`, `by_source_corpus`, `by_dialect`, and `by_length_bin`.
+- `long_sentences`: the top source-length bin (`033_plus`, over 32 tokens), with
+  its segment count and 95% interval.
 - `bootstrap_95_ci`: 95% intervals, resampled within each language, for the
   pooled score, the macro average, and every language. The Slurm flight
   requests 1,000 samples; set `BOOTSTRAP_SAMPLES=0` to skip them.
+
+`macro_by_source_corpus` and `long_sentences` carry their own bootstrap
+intervals. `bootstrap_predictions.py` fills them, along with `bootstrap_95_ci`,
+when a report was scored with zero samples.
 
 Add intervals to an older report without rerunning generation:
 
@@ -258,6 +290,27 @@ python scripts/bootstrap_predictions.py \
   --predictions "$REPORT/predictions.csv" \
   --metrics "$REPORT/metrics.json"
 ```
+
+## Retrieval Baseline
+
+Dictionary-style corpora contain many near-duplicate sentences, so retrieval
+can look like translation. `scripts/memory_baseline.py` returns the target of
+the most similar training pair for every evaluation sentence, restricted to the
+same Formosan language. Similarity is character 3/4/5-gram Jaccard over an
+inverted index, so a full test set runs on a laptop without a GPU. The output
+uses the columns `compare_predictions.py` reads.
+
+```bash
+python scripts/memory_baseline.py \
+  --input "$PROJECT_DATA/public_no_bible/big_corpus_en_in_domain_hard.csv" \
+  --target-lang english \
+  --direction f2en \
+  --output-csv "$REPORT/predictions_f2en_memory.csv" \
+  --output-json "$REPORT/metrics_f2en_memory.json"
+```
+
+Run it once per direction. The report gives chrF++ and the other text metrics
+per language plus the macro average over languages.
 
 ## Comparing Two Systems
 
@@ -274,9 +327,12 @@ python scripts/compare_predictions.py \
 Both files must come from the same corpus build and direction; mismatched test
 rows or references are refused. The report gives the difference in each metric
 (system minus baseline), its 95% interval, and a two-sided paired bootstrap
-p-value for the pooled corpus, the macro average, and each language. Use it for
-model-size, model-family, and seed comparisons before claiming one system is
-better.
+p-value for the pooled corpus, the macro average over languages, the
+source-balanced macro average, the long-sentence slice, and each language. Use
+it for model-size, model-family, and seed comparisons before claiming one
+system is better. The source-balanced average weights each source corpus with
+at least 30 test segments equally; the long-sentence slice is the `033_plus`
+source-length bin. Both are also scored and labeled like the other scopes.
 
 Each chrF++ difference also gets a size label:
 
@@ -286,6 +342,42 @@ Each chrF++ difference also gets a size label:
 
 The bounds round the chrF differences that matched human rankings in Kocmi et
 al. 2024. The script also warns about languages with fewer than 500 segments.
+
+## Human Evaluation
+
+Automatic metrics are not validated for Formosan, so confirm a step change with
+a small blind side-by-side check. `human_eval.py export` samples up to 120
+segments per direction and language, stratified by source corpus and length
+bin, and randomizes the system order on every row:
+
+```bash
+python scripts/human_eval.py export \
+  --baseline "$BASELINE_REPORT/predictions.csv" \
+  --system "$SYSTEM_REPORT/predictions.csv" \
+  --output-dir human_eval/f2en \
+  --seed 42
+```
+
+Both prediction files must come from the same corpus build and direction.
+Give annotators `segments.csv` only. It holds the source, reference, outputs A
+and B, and empty `preference` and `error_notes` columns. Annotators enter `A`,
+`B`, or `tie` under `preference` and can add a short error span note. They
+never receive `answer_key.csv`.
+
+Score completed sheets with:
+
+```bash
+python scripts/human_eval.py score \
+  --segments human_eval/f2en/segments.csv \
+  --key human_eval/f2en/answer_key.csv \
+  --output-json human_eval/f2en/preferences.json
+```
+
+The report gives overall and per-language win, tie, and preference rates, a
+95% Wilson interval for the decisive win rate, and a two-sided sign test
+p-value. Blank preferences count as unjudged and are excluded from the rates.
+Run one session per direction, pair bilingual annotators with the languages
+they know, and use at least two annotators per language when possible.
 
 ## Component Ownership
 
@@ -299,8 +391,10 @@ al. 2024. The script also warns about languages with fewer than 500 segments.
 | `milmmt_runtime.py` | MiLMMT prompts, causal loss, and generation. |
 | `train_directional.py` | Sampling, optimization, validation, and resume. |
 | `evaluate_directional.py` | Selected-checkpoint test evaluation. |
+| `memory_baseline.py` | Nearest-training-source retrieval baseline. |
 | `mt_metrics.py` | Sentence statistics, chrF++, BLEU, chrF2, TER, intervals, and paired tests. |
 | `compare_predictions.py` | Paired significance test between two systems. |
+| `human_eval.py` | Blind side-by-side sample export and preference scoring. |
 | `bootstrap_predictions.py` | Adds intervals to an existing report. |
 | `publish_huggingface_models.py` | Audited standalone Hub packages. |
 | `slurm/submit_directional_experiment.sh` | Idempotent Slurm DAG. |

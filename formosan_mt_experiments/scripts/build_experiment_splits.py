@@ -16,6 +16,8 @@ from mt_common import (
     mt_standard_contract,
     normalize_target_language,
     read_parallel_csv,
+    split_counts,
+    split_counts_by_language,
     target_col_for,
     target_tag_for,
     write_columnar_cache,
@@ -26,8 +28,10 @@ from split_allocation import (
     fill_assignments,
     fill_language_shortfalls,
     materialize_splits,
+    select_withheld_sources,
     selection_priorities,
     source_stratum_targets,
+    withheld_source_pairs,
 )
 from split_cli import parse_split_args
 from split_reporting import SplitReportContext, build_split_report
@@ -48,6 +52,9 @@ MAX_TRAINING_UNITS_PER_SIDE = PIPELINE_DEFAULTS["cleaning"][
     "max_training_units_per_side"
 ]
 TIER = SPLIT_DEFAULTS["headline_tier"]
+HELDOUT_DEFAULTS = SPLIT_DEFAULTS["heldout_source_tier"]
+HELDOUT_TIER = HELDOUT_DEFAULTS["tier"]
+SUPPORTED_TIERS = {TIER, HELDOUT_TIER}
 
 SPLIT_REQUIRED_COLUMNS = ("row_id", "row_type")
 SPLIT_OPTIONAL_COLUMNS = ("pivot_origin", "quality_flags")
@@ -515,6 +522,232 @@ def build_hard_split(
     )
 
 
+def build_heldout_source_split(
+    frame: pd.DataFrame,
+    *,
+    target_col: str,
+    test_ratio: float,
+    seed: int,
+    min_source_human_sentence_pairs: int,
+    max_source_human_sentence_fraction: float,
+    min_formosan_tokens: int,
+    min_target_tokens: int,
+    min_combined_tokens: int,
+    min_punctuated_combined_tokens: int,
+    max_eval_units_per_side: int,
+    ngram_threshold: float,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """Hold out whole source corpora per language and score them as test.
+
+    The in-domain split still supplies training and validation rows from the
+    remaining sources. Rows from withheld sources leave training and
+    validation; their eligible human sentences become test. Any near-duplicate
+    conflict between a withheld test row and validation, or between a training
+    row and withheld test, removes the conflicting leakage group.
+    """
+    target_language = "chinese" if target_col == "chinese_sentence" else "english"
+    frame = frame.copy()
+    if "_pair_key" not in frame.columns:
+        frame = add_normalized_columns(
+            frame,
+            target_col=target_col,
+            target_lang=target_language,
+        )
+    synthetic = (
+        frame["pivot_origin"].astype(str).eq("synthetic")
+        if "pivot_origin" in frame.columns
+        else pd.Series(False, index=frame.index)
+    )
+    candidate = evaluation_candidate_mask(
+        frame,
+        min_formosan_tokens=min_formosan_tokens,
+        min_target_tokens=min_target_tokens,
+        min_combined_tokens=min_combined_tokens,
+        min_punctuated_combined_tokens=min_punctuated_combined_tokens,
+        max_eval_units_per_side=max_eval_units_per_side,
+    )
+    human_candidate = candidate & ~synthetic
+    group_ids = leakage_group_ids(frame)
+    group_safe = group_safe_evaluation_mask(frame, human_candidate, group_ids)
+    selection = select_withheld_sources(
+        frame,
+        seed=seed,
+        target_fractions={
+            str(language): test_ratio
+            for language in frame["lang_code"].unique()
+        },
+        min_source_human_sentence_pairs=min_source_human_sentence_pairs,
+        max_source_human_sentence_fraction=max_source_human_sentence_fraction,
+    )
+    skipped_languages = sorted(
+        language
+        for language, values in selection.items()
+        if values["language_human_sentence_pairs"] and not values["sources"]
+    )
+    withheld_pairs = withheld_source_pairs(selection)
+    withheld = pd.Series(
+        [
+            (language, source) in withheld_pairs
+            for language, source in zip(
+                frame["lang_code"].astype(str),
+                frame["_source_corpus"].astype(str),
+                strict=True,
+            )
+        ],
+        index=frame.index,
+    )
+    split = frame["split"].astype(str).copy()
+    split.loc[~withheld & split.eq("test")] = "train"
+    split.loc[withheld] = "excluded"
+    split.loc[withheld & group_safe] = "test"
+    reasons = pd.Series("", index=frame.index, dtype="object")
+    reasons.loc[withheld & split.eq("excluded")] = (
+        "heldout_source_non_evaluation_row"
+    )
+
+    def exclude_groups(indexes: set[int], reason: str) -> int:
+        groups = set(group_ids.loc[list(indexes)].astype(int))
+        blocked = frame.index[group_ids.isin(groups)]
+        split.loc[blocked] = "excluded"
+        reasons.loc[blocked] = reason
+        return len(blocked)
+
+    test_validation_conflicts = near_candidate_conflicts(
+        frame[split.eq("validate")],
+        frame[split.eq("test")],
+        ngram_threshold=ngram_threshold,
+        target_by_language=True,
+        include_one_edit=True,
+    )
+    blocked_test_rows = exclude_groups(
+        test_validation_conflicts,
+        "near_duplicate_with_validation",
+    )
+    train_test_conflicts = near_candidate_conflicts(
+        frame[split.eq("test")],
+        frame[split.eq("train")],
+        ngram_threshold=ngram_threshold,
+        target_by_language=True,
+        include_one_edit=True,
+    )
+    blocked_train_rows = exclude_groups(
+        train_test_conflicts,
+        "near_duplicate_with_heldout_test",
+    )
+
+    train = frame[split.eq("train")]
+    validate = frame[split.eq("validate")]
+    test = frame[split.eq("test")]
+    final_train_test = near_candidate_conflicts(
+        train,
+        test,
+        ngram_threshold=ngram_threshold,
+        target_by_language=True,
+        include_one_edit=True,
+    )
+    final_validate_test = near_candidate_conflicts(
+        validate,
+        test,
+        ngram_threshold=ngram_threshold,
+        target_by_language=True,
+        include_one_edit=True,
+    )
+    if final_train_test or final_validate_test:
+        raise SystemExit(
+            "Held-out source tier still has near-duplicate leakage: "
+            f"train/test={len(final_train_test)}, "
+            f"validate/test={len(final_validate_test)}"
+        )
+    withheld_train_rows = int((withheld & split.eq("train")).sum())
+    withheld_validate_rows = int((withheld & split.eq("validate")).sum())
+    other_test_rows = int((~withheld & split.eq("test")).sum())
+    if withheld_train_rows or withheld_validate_rows or other_test_rows:
+        raise SystemExit(
+            "Held-out source tier assignment failed: "
+            f"withheld_train={withheld_train_rows}, "
+            f"withheld_validate={withheld_validate_rows}, "
+            f"other_test={other_test_rows}"
+        )
+
+    frame["split"] = split
+    frame["eval_tier"] = HELDOUT_TIER
+    output = frame[split.isin({"train", "validate", "test"})].copy()
+    excluded = frame[split.eq("excluded")].copy()
+    excluded["exclusion_reason"] = reasons.loc[excluded.index]
+
+    test_counts = (
+        output[output["split"].eq("test")]
+        .groupby(["lang_code", "_source_corpus"], sort=True)
+        .size()
+    )
+    test_by_source = {
+        (str(language), str(source)): int(count)
+        for (language, source), count in test_counts.items()
+    }
+    for language, values in selection.items():
+        for source, record in values["sources"].items():
+            record["test_rows"] = test_by_source.get((language, source), 0)
+    excluded_by_reason = {
+        str(reason): int(count)
+        for reason, count in excluded["exclusion_reason"].value_counts().items()
+    }
+    report = {
+        "schema_version": 3,
+        "complete": True,
+        "tier": HELDOUT_TIER,
+        "target_language": target_language,
+        "seed": seed,
+        "selection_policy": {
+            "min_source_human_sentence_pairs": min_source_human_sentence_pairs,
+            "max_source_human_sentence_fraction": (
+                max_source_human_sentence_fraction
+            ),
+            "target_fraction": test_ratio,
+            "order": "seeded_source_corpus_metadata",
+        },
+        "withheld_sources": selection,
+        "skipped_languages": {
+            language: "no_source_meets_size_bounds"
+            for language in skipped_languages
+        },
+        "evaluation_selection": "whole_heldout_source_corpora",
+        "evaluation_length_policy": {
+            "min_formosan_tokens": min_formosan_tokens,
+            "min_target_tokens": min_target_tokens,
+            "min_combined_tokens": min_combined_tokens,
+            "min_punctuated_combined_tokens": min_punctuated_combined_tokens,
+            "max_eval_units_per_side": max_eval_units_per_side,
+        },
+        "ngram_jaccard_threshold": ngram_threshold,
+        "input_rows": len(frame),
+        "output_rows": len(output),
+        "excluded_rows": len(excluded),
+        "excluded_by_reason": excluded_by_reason,
+        "split_counts": split_counts(output),
+        "split_counts_by_language": split_counts_by_language(output),
+        "withheld_source_train_rows": withheld_train_rows,
+        "withheld_source_validate_rows": withheld_validate_rows,
+        "non_withheld_test_rows": other_test_rows,
+        "blocked_train_rows_near_heldout_test": blocked_train_rows,
+        "blocked_test_rows_near_validation": blocked_test_rows,
+        "near_duplicate_train_eval_rows": len(final_train_test),
+        "near_duplicate_validate_test_rows": len(final_validate_test),
+        "synthetic_eval_rows": int(
+            (
+                synthetic.loc[output.index]
+                & output["split"].isin({"test", "validate"})
+            ).sum()
+        ),
+        "lexical_eval_rows": int(
+            (
+                output["row_type"].isin({"lexeme", "morpheme"})
+                & output["split"].isin({"test", "validate"})
+            ).sum()
+        ),
+    }
+    return output, excluded, report
+
+
 def validate_report(report: dict) -> None:
     failures: dict[str, object] = {}
     if report.get("complete") is not True:
@@ -571,8 +804,12 @@ def write_registry(path: Path, output: pd.DataFrame, report: dict) -> None:
 def main() -> None:
     args = parse_split_args()
     requested_tiers = {value.strip() for value in args.tiers.split(",") if value.strip()}
-    if requested_tiers != {TIER}:
-        raise SystemExit(f"Corpus pipeline v3 supports only --tiers {TIER}")
+    unknown_tiers = requested_tiers - SUPPORTED_TIERS
+    if unknown_tiers or TIER not in requested_tiers:
+        raise SystemExit(
+            "Corpus pipeline v3 supports --tiers "
+            f"{TIER} with optional {HELDOUT_TIER}; got {sorted(requested_tiers)}"
+        )
     if abs(args.train_ratio + args.val_ratio + args.test_ratio - 1.0) > 1e-9:
         raise SystemExit("Split ratios must sum to 1.0")
     if not 0.5 <= args.ngram_jaccard_threshold <= 1.0:
@@ -616,10 +853,35 @@ def main() -> None:
     )
     validate_report(report)
 
+    heldout = None
+    if HELDOUT_TIER in requested_tiers:
+        heldout = build_heldout_source_split(
+            output,
+            target_col=target_col,
+            test_ratio=args.test_ratio,
+            seed=args.seed,
+            min_source_human_sentence_pairs=HELDOUT_DEFAULTS[
+                "min_source_human_sentence_pairs"
+            ],
+            max_source_human_sentence_fraction=HELDOUT_DEFAULTS[
+                "max_source_human_sentence_fraction"
+            ],
+            min_formosan_tokens=args.min_formosan_tokens,
+            min_target_tokens=args.min_target_tokens,
+            min_combined_tokens=args.min_combined_tokens,
+            min_punctuated_combined_tokens=args.min_punctuated_combined_tokens,
+            max_eval_units_per_side=args.max_eval_units_per_side,
+            ngram_threshold=args.ngram_jaccard_threshold,
+        )
+
     full_input = read_parallel_csv(args.input, target_col=target_col)
     output = materialize_full_rows(full_input, output)
     excluded = materialize_full_rows(full_input, excluded)
     duplicates = materialize_full_rows(full_input, duplicates)
+    if heldout is not None:
+        heldout_output = materialize_full_rows(full_input, heldout[0])
+        heldout_excluded = materialize_full_rows(full_input, heldout[1])
+        heldout = (heldout_output, heldout_excluded, heldout[2])
     del full_input, policy_input
 
     internal_columns = [column for column in output.columns if column.startswith("_")]
@@ -651,6 +913,64 @@ def main() -> None:
         "full_columnar": str(columnar_path),
     }
     write_json(args.output_dir / f"report_{TIER}.json", report)
+    tier_reports = {TIER: report}
+    if heldout is not None:
+        heldout_output, heldout_excluded, heldout_report = heldout
+        heldout_internal = [
+            column for column in heldout_output.columns if column.startswith("_")
+        ]
+        heldout_release_output = heldout_output.drop(columns=heldout_internal)
+        heldout_release_excluded = heldout_excluded.drop(
+            columns=[
+                column for column in heldout_internal if column in heldout_excluded
+            ]
+        )
+        heldout_full_path = (
+            args.output_dir / f"{output_prefix}_{HELDOUT_TIER}.csv"
+        )
+        heldout_test_path = (
+            args.output_dir / f"{output_prefix}_{HELDOUT_TIER}_test.csv"
+        )
+        heldout_validate_path = (
+            args.output_dir / f"{output_prefix}_{HELDOUT_TIER}_validate.csv"
+        )
+        heldout_excluded_path = (
+            args.output_dir / f"{output_prefix}_{HELDOUT_TIER}_excluded.csv"
+        )
+        heldout_report_path = args.output_dir / f"report_{HELDOUT_TIER}.json"
+        heldout_release_output.to_csv(heldout_full_path, index=False)
+        heldout_release_output[
+            heldout_release_output["split"].eq("test")
+        ].to_csv(heldout_test_path, index=False)
+        heldout_release_output[
+            heldout_release_output["split"].eq("validate")
+        ].to_csv(heldout_validate_path, index=False)
+        heldout_release_excluded.to_csv(heldout_excluded_path, index=False)
+        heldout_report["files"] = {
+            "full": str(heldout_full_path),
+            "test": str(heldout_test_path),
+            "validate": str(heldout_validate_path),
+            "excluded": str(heldout_excluded_path),
+        }
+        write_json(heldout_report_path, heldout_report)
+        tier_reports[HELDOUT_TIER] = heldout_report
+        print(f"[{HELDOUT_TIER}] wrote {heldout_full_path}")
+        print(
+            "Held-out sources: "
+            + json.dumps(
+                {
+                    language: sorted(values["sources"])
+                    for language, values in heldout_report[
+                        "withheld_sources"
+                    ].items()
+                },
+                sort_keys=True,
+            )
+        )
+        print(
+            "Splits: "
+            + json.dumps(heldout_report["split_counts"], sort_keys=True)
+        )
     write_json(
         args.output_dir / "report_all_tiers.json",
         {
@@ -659,7 +979,7 @@ def main() -> None:
             "input": str(args.input),
             "target_lang": target_language,
             "target_col": target_col,
-            "tiers": {TIER: report},
+            "tiers": tier_reports,
         },
     )
     print(f"[{TIER}] wrote {full_path}")

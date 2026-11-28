@@ -78,7 +78,7 @@ files are:
 corpus_builds/public_no_bible/pivot_corpora_final/
   big_corpus_en_in_domain_hard.csv
   big_corpus_zh_in_domain_hard.csv
-  monolingual_<lang>.csv
+  monolingual/monolingual_<lang>.csv
   provenance/
 ```
 
@@ -86,7 +86,7 @@ corpus_builds/public_no_bible/pivot_corpora_final/
 or English translation. Extraction writes an unfiltered raw copy; the export
 step runs after the hard split, applies the Formosan-side quality rules,
 deduplicates the text, and removes any sentence whose normalized Formosan text
-appears in validation or test.
+appears in validation or test of any split tier.
 
 The provenance bundle contains source repository commits, blob hashes, the
 pinned FormosanBank QC revision, cleaning and rejection ledgers, pivot status,

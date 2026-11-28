@@ -183,6 +183,11 @@ def should_clean_generated_outputs(
     return not (args.skip_raw or args.skip_filter or args.skip_aggregate)
 
 
+# Aggregation reads every CSV directly inside its input directory, so exported
+# monolingual files live in their own folder.
+MONOLINGUAL_DIR = "monolingual"
+
+
 def prune_unselected_language_outputs(
     paths: BuildPaths,
     languages: list[Language],

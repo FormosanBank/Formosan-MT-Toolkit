@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 from export_monolingual import evaluation_keys, export_language
+from export_monolingual import main as export_main
 
 
 def raw_rows() -> pd.DataFrame:
@@ -151,6 +157,57 @@ class MonolingualExportTests(unittest.TestCase):
                 report["reason_counts"],
                 {"quarantine:url": 1},
             )
+
+    def test_command_line_export_covers_every_tier_and_rejects_bad_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            raw_dir = directory / "raw"
+            raw_dir.mkdir()
+            frame = raw_rows()
+            accepted = frame.iloc[[0]].assign(row_id="spaced")
+            accepted[["formosan_sentence", "formosan_mt_standard"]] = "tayra kako."
+            quarantined = accepted.assign(
+                row_id="quarantined",
+                mt_normalization_status="quarantine",
+                mt_normalization_reason="unresolved",
+            )
+            heldout = accepted.assign(row_id="heldout")
+            heldout[["formosan_sentence", "formosan_mt_standard"]] = "romakat cira."
+            pd.concat([accepted, quarantined, heldout]).to_csv(
+                raw_dir / "monolingual_ami.csv",
+                index=False,
+            )
+            split_root = directory / "splits"
+            train = {"lang_code": "ami", "formosan_sentence": "train only.", "split": "train"}
+            write_split(split_root, "en", [train])
+            write_split(split_root, "zh", [train])
+            pd.DataFrame(
+                [{"lang_code": "ami", "formosan_sentence": "Romakat cira.", "split": "test"}]
+            ).to_csv(
+                split_root / "splits_zh_v1" / "big_corpus_zh_heldout_source.csv",
+                index=False,
+            )
+            output_dir = directory / "final" / "monolingual"
+            manifest_path = directory / "final" / "monolingual_export.json"
+            arguments = [
+                "export_monolingual.py",
+                "--raw-dir",
+                str(raw_dir),
+                "--split-root",
+                str(split_root),
+                "--output-dir",
+                str(output_dir),
+                "--manifest",
+                str(manifest_path),
+            ]
+            with mock.patch.object(sys, "argv", arguments), contextlib.redirect_stdout(io.StringIO()):
+                export_main()
+            output = pd.read_csv(output_dir / "monolingual_ami.csv", dtype=str, keep_default_na=False)
+            report = json.loads(manifest_path.read_text(encoding="utf-8"))["languages"]["ami"]
+            self.assertEqual(output["row_id"].tolist(), ["spaced"])
+            self.assertEqual(output.loc[0, "formosan_raw"], "tayra kako.")
+            self.assertEqual(report["eval_overlap_rows"], 1)
+            self.assertEqual(report["reason_counts"], {"quarantine:mt_standard:unresolved": 1})
 
     def test_export_handles_a_language_with_no_sentences(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
