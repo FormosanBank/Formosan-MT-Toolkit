@@ -6,16 +6,25 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import json
 import os
 import xml.etree.ElementTree as ET
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from extraction_inventory import (
     load_fetch_inventory,
     load_mt_inventory,
     load_qc_inventory,
+)
+from mt_standardization import (
+    DEFAULT_PROFILE_PATH,
+    StandardizationContext,
+    StandardizationResult,
+    load_profile,
+    profile_sha256,
+    standardize_text,
 )
 from pipeline_common import (
     atomic_write_json,
@@ -26,6 +35,7 @@ from pipeline_common import (
     utc_now,
 )
 from tqdm import tqdm
+from xml_repairs import base_forms
 
 TARGET_MAP: dict[str, set[str]] = {
     "chinese": {"zh", "zho", "chi", "cmn"},
@@ -148,11 +158,18 @@ class ExtractedPair:
     translation_kind: str
     translation_version: str
     contains_unclear: bool
+    variant_of: str = ""
 
     def to_csv_row(self) -> dict[str, object]:
         row = asdict(self)
         row["kindOf"] = row.pop("kind_of")
         return row
+
+
+def pair_output_columns(target: str, include_form_variants: bool) -> list[str]:
+    """Pair CSV columns; the trace field exists only when variants are on."""
+    columns = [column.replace("target_text", target) for column in OUTPUT_COLUMNS]
+    return [*columns, "variant_of"] if include_form_variants else columns
 
 
 def xml_lang(element: ET.Element) -> str:
@@ -220,6 +237,9 @@ def extract_file_targets(
     mt_records: dict[tuple[str, str, int, str], dict[str, object]] | None = None,
     qc_revision: str = "",
     monolingual_rows: list[dict[str, object]] | None = None,
+    include_form_variants: bool = False,
+    variant_profile: dict[str, object] | None = None,
+    variant_profile_hash: str = "",
 ) -> tuple[dict[str, list[ExtractedPair]], dict[str, Counter[str]]]:
     stats = {target: Counter() for target in targets}
     tree = ET.parse(xml_path)
@@ -284,6 +304,51 @@ def extract_file_targets(
         contains_unclear = bool(mt_record.get("contains_unclear_source"))
         source_xml_id = qc_record.get("xml_id") or final_xml_id
 
+        variant_candidates: list[tuple[int, str, StandardizationResult]] = []
+        if include_form_variants:
+            if variant_profile is None:
+                raise ValueError("FORM variant extraction requires the MT standard profile")
+            selected_kind = ""
+            kinds = {
+                (form.get("kindOf") or "").strip().lower()
+                for form in base_forms(element)
+            }
+            if "standard" in kinds:
+                selected_kind = "standard"
+            elif "original" in kinds:
+                selected_kind = "original"
+            context = StandardizationContext(
+                language=source_language,
+                row_type=row_type_for_tag(element.tag),
+                repository=provenance["repository"],
+                xml_path=provenance["source_path"],
+            )
+            for position, form in enumerate(element.findall("FORM")):
+                if not (form.get("ver") or "").strip():
+                    continue
+                if (form.get("kindOf") or "").strip().lower() != selected_kind:
+                    continue
+                raw_variant = mixed_text(form)
+                if not raw_variant:
+                    for target_stats in stats.values():
+                        target_stats["variant_skipped_empty"] += 1
+                    continue
+                result = standardize_text(
+                    raw_variant,
+                    context=context,
+                    profile=variant_profile,
+                    contains_unclear=form.find(".//UNCLEAR") is not None,
+                )
+                if result.status != "accepted" or not result.text:
+                    for target_stats in stats.values():
+                        target_stats[f"variant_{result.status}:{result.reason or 'unspecified'}"] += 1
+                    continue
+                if result.text == standard_text:
+                    for target_stats in stats.values():
+                        target_stats["variant_skipped_same_as_base"] += 1
+                    continue
+                variant_candidates.append((position, raw_variant, result))
+
         target_indices: Counter[str] = Counter()
         for translation in element.findall("TRANSL"):
             target_language = xml_lang(translation)
@@ -324,56 +389,111 @@ def extract_file_targets(
                         ]
                     ).encode("utf-8")
                 )
-                pairs[target].append(
-                    ExtractedPair(
-                        row_id=row_id,
-                        source_record_id=source_record_id,
-                        content_sha256=content_hash,
-                        lang_code=source_language,
-                        formosan_sentence=standard_text,
-                        target_text=target_text,
-                        source=source_path,
-                        repository=provenance["repository"],
-                        repository_commit=provenance["repository_commit"],
-                        xml_path=provenance["source_path"],
-                        corpus_id=corpus_id,
-                        xml_id=source_xml_id,
-                        qc_final_xml_id=final_xml_id,
-                        xml_element_index=element_index,
-                        kind_of="standard",
-                        standard_namespace="formosan-mt",
-                        standard_origin=str(mt_record.get("standard_origin") or "missing"),
-                        original_before_qc_sha256=qc_record["original_before_qc_sha256"],
-                        standard_before_qc_sha256=qc_record["standard_before_qc_sha256"],
-                        standard_after_qc_sha256=qc_record["standard_after_qc_sha256"],
-                        qc_transform_id=qc_record["transform_id"],
-                        qc_revision=qc_revision,
-                        dialect=dialect,
-                        row_type=row_type_for_tag(element.tag),
-                        xml_unit_context=unit_context,
-                        formosan_original=original_text,
-                        formosan_standard=source_standard,
-                        formosan_original_raw=original_text,
-                        formosan_source_standard=source_standard,
-                        formosan_mt_standard=standard_text,
-                        source_standard_sha256=str(mt_record.get("source_standard_sha256") or ""),
-                        mt_standard_sha256=str(mt_record.get("mt_standard_sha256") or ""),
-                        mt_normalization_status=mt_status,
-                        mt_normalization_confidence=str(mt_record.get("mt_normalization_confidence") or ""),
-                        mt_eval_eligible=bool(mt_record.get("mt_eval_eligible")),
-                        mt_normalization_reason=str(mt_record.get("mt_normalization_reason") or ""),
-                        mt_transformations=str(mt_record.get("mt_transformations") or "[]"),
-                        mt_unresolved_markers=str(mt_record.get("mt_unresolved_markers") or ""),
-                        speaker_label=str(mt_record.get("speaker_label") or ""),
-                        mt_standard_profile=str(mt_record.get("mt_standard_profile") or ""),
-                        mt_standard_profile_sha256=str(mt_record.get("mt_standard_profile_sha256") or ""),
-                        target_lang=target_language,
-                        translation_index=target_index,
-                        translation_kind=(translation.get("kindOf") or "").strip(),
-                        translation_version=(translation.get("ver") or "").strip(),
-                        contains_unclear=contains_unclear,
-                    )
+                base_pair = ExtractedPair(
+                    row_id=row_id,
+                    source_record_id=source_record_id,
+                    content_sha256=content_hash,
+                    lang_code=source_language,
+                    formosan_sentence=standard_text,
+                    target_text=target_text,
+                    source=source_path,
+                    repository=provenance["repository"],
+                    repository_commit=provenance["repository_commit"],
+                    xml_path=provenance["source_path"],
+                    corpus_id=corpus_id,
+                    xml_id=source_xml_id,
+                    qc_final_xml_id=final_xml_id,
+                    xml_element_index=element_index,
+                    kind_of="standard",
+                    standard_namespace="formosan-mt",
+                    standard_origin=str(mt_record.get("standard_origin") or "missing"),
+                    original_before_qc_sha256=qc_record["original_before_qc_sha256"],
+                    standard_before_qc_sha256=qc_record["standard_before_qc_sha256"],
+                    standard_after_qc_sha256=qc_record["standard_after_qc_sha256"],
+                    qc_transform_id=qc_record["transform_id"],
+                    qc_revision=qc_revision,
+                    dialect=dialect,
+                    row_type=row_type_for_tag(element.tag),
+                    xml_unit_context=unit_context,
+                    formosan_original=original_text,
+                    formosan_standard=source_standard,
+                    formosan_original_raw=original_text,
+                    formosan_source_standard=source_standard,
+                    formosan_mt_standard=standard_text,
+                    source_standard_sha256=str(mt_record.get("source_standard_sha256") or ""),
+                    mt_standard_sha256=str(mt_record.get("mt_standard_sha256") or ""),
+                    mt_normalization_status=mt_status,
+                    mt_normalization_confidence=str(mt_record.get("mt_normalization_confidence") or ""),
+                    mt_eval_eligible=bool(mt_record.get("mt_eval_eligible")),
+                    mt_normalization_reason=str(mt_record.get("mt_normalization_reason") or ""),
+                    mt_transformations=str(mt_record.get("mt_transformations") or "[]"),
+                    mt_unresolved_markers=str(mt_record.get("mt_unresolved_markers") or ""),
+                    speaker_label=str(mt_record.get("speaker_label") or ""),
+                    mt_standard_profile=str(mt_record.get("mt_standard_profile") or ""),
+                    mt_standard_profile_sha256=str(mt_record.get("mt_standard_profile_sha256") or ""),
+                    target_lang=target_language,
+                    translation_index=target_index,
+                    translation_kind=(translation.get("kindOf") or "").strip(),
+                    translation_version=(translation.get("ver") or "").strip(),
+                    contains_unclear=contains_unclear,
                 )
+                pairs[target].append(base_pair)
+                for variant_position, raw_variant, result in variant_candidates:
+                    variant_text = result.text
+                    pairs[target].append(
+                        replace(
+                            base_pair,
+                            row_id=content_row_id(
+                                base_pair.row_id,
+                                "variant",
+                                variant_position,
+                            ),
+                            content_sha256=sha256_bytes(
+                                "\u241f".join(
+                                    [
+                                        source_language,
+                                        variant_text,
+                                        target_text,
+                                        target_language,
+                                        row_type_for_tag(element.tag),
+                                        unit_context,
+                                        "variant",
+                                    ]
+                                ).encode("utf-8")
+                            ),
+                            formosan_sentence=variant_text,
+                            standard_origin="form_variant",
+                            formosan_original=raw_variant,
+                            formosan_standard=raw_variant,
+                            formosan_original_raw=raw_variant,
+                            formosan_source_standard=raw_variant,
+                            formosan_mt_standard=variant_text,
+                            source_standard_sha256=hashlib.sha256(
+                                raw_variant.encode("utf-8")
+                            ).hexdigest(),
+                            mt_standard_sha256=hashlib.sha256(
+                                variant_text.encode("utf-8")
+                            ).hexdigest(),
+                            mt_normalization_status=result.status,
+                            mt_normalization_confidence=result.confidence,
+                            mt_eval_eligible=False,
+                            mt_normalization_reason=result.reason,
+                            mt_transformations=json.dumps(
+                                list(result.transformations)
+                            ),
+                            mt_unresolved_markers="|".join(
+                                result.unresolved_markers
+                            ),
+                            speaker_label=result.speaker_label,
+                            mt_standard_profile=str(
+                                (variant_profile or {}).get("profile_id") or ""
+                            ),
+                            mt_standard_profile_sha256=variant_profile_hash,
+                            contains_unclear=False,
+                            variant_of=base_pair.row_id,
+                        )
+                    )
+                    stats[target]["variant_pairs"] += 1
                 target_indices[target] += 1
                 stats[target]["pairs"] += 1
 
@@ -467,6 +587,9 @@ def extract_file(
     mt_records: dict[tuple[str, str, int, str], dict[str, object]] | None = None,
     qc_revision: str = "",
     monolingual_rows: list[dict[str, object]] | None = None,
+    include_form_variants: bool = False,
+    variant_profile: dict[str, object] | None = None,
+    variant_profile_hash: str = "",
 ) -> tuple[list[ExtractedPair], Counter[str]]:
     pairs, stats = extract_file_targets(
         xml_path,
@@ -478,6 +601,9 @@ def extract_file(
         mt_records=mt_records,
         qc_revision=qc_revision,
         monolingual_rows=monolingual_rows,
+        include_form_variants=include_form_variants,
+        variant_profile=variant_profile,
+        variant_profile_hash=variant_profile_hash,
     )
     return pairs["target"], stats["target"]
 
@@ -508,6 +634,14 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Write standard-tier Formosan sentences with no Chinese or English "
             "translation. The file is unfiltered until a post-split export."
+        ),
+    )
+    parser.add_argument(
+        "--include-form-variants",
+        action="store_true",
+        help=(
+            "Emit train-only rows for ver=alt FORM variants of the selected "
+            "standard or original tier."
         ),
     )
     args = parser.parse_args()
@@ -552,6 +686,17 @@ def main() -> None:
             f"missing={missing_xml[:10]}, unexpected={unexpected_xml[:10]}"
         )
     qc_revision = str(qc_manifest["formosanbank_qc"]["revision"])
+    variant_profile: dict[str, object] | None = None
+    variant_profile_hash = ""
+    if args.include_form_variants:
+        profile_record = mt_manifest.get("profile", {})
+        profile_path = Path(str(profile_record.get("path") or DEFAULT_PROFILE_PATH))
+        variant_profile = load_profile(profile_path)
+        variant_profile_hash = profile_sha256(profile_path)
+        if variant_profile_hash != str(profile_record.get("sha256") or ""):
+            raise SystemExit(
+                "FORM variant extraction profile does not match the MT standard manifest"
+            )
     targets = {target: TARGET_MAP[target] for target in outputs}
     tags = wanted_tags(parse_units(args.units))
     all_stats = {target: Counter() for target in outputs}
@@ -580,8 +725,16 @@ def main() -> None:
             temporary.unlink(missing_ok=True)
             handle = temporary.open("w", newline="", encoding="utf-8")
             handles[target] = handle
-            output_columns = [column.replace("target_text", target) for column in OUTPUT_COLUMNS]
-            writer = csv.DictWriter(handle, fieldnames=output_columns, restval="")
+            output_columns = pair_output_columns(
+                target,
+                args.include_form_variants,
+            )
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=output_columns,
+                restval="",
+                extrasaction="ignore",
+            )
             writer.writeheader()
             writers[target] = writer
         if monolingual_output is not None and temporary_monolingual is not None:
@@ -613,6 +766,9 @@ def main() -> None:
                     mt_records=mt_inventory,
                     qc_revision=qc_revision,
                     monolingual_rows=file_monolingual if monolingual_writer else None,
+                    include_form_variants=args.include_form_variants,
+                    variant_profile=variant_profile,
+                    variant_profile_hash=variant_profile_hash,
                 )
             except (ET.ParseError, ValueError) as exc:
                 errors.append(f"{relative}: {exc}")

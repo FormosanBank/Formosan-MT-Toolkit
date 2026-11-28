@@ -4,8 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from make_corpus import extract_file, extract_file_targets
-from support import mt_records_for_xml
+from make_corpus import (
+    extract_file,
+    extract_file_targets,
+    pair_output_columns,
+)
+from support import MT_PROFILE, MT_PROFILE_HASH, mt_records_for_xml
 
 
 class ExtractionTests(unittest.TestCase):
@@ -135,6 +139,74 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(rows[0].formosan_original, "ma-lu=na.")
             self.assertEqual(rows[0].kind_of, "standard")
             self.assertEqual(rows[0].row_type, "sentence")
+
+    def test_extraction_emits_train_only_form_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "sample.xml"
+            path.write_text(
+                '<?xml version="1.0"?>'
+                '<TEXT xmlns:xml="http://www.w3.org/XML/1998/namespace" '
+                'xml:lang="ami">'
+                '<S id="provided"><FORM kindOf="standard">malu cira.</FORM>'
+                '<FORM kindOf="standard" ver="alt">malu cila.</FORM>'
+                '<FORM kindOf="original" ver="alt">malu cira na.</FORM>'
+                '<TRANSL xml:lang="eng">He is well.</TRANSL></S>'
+                '<S id="derived"><FORM kindOf="original">malu na.</FORM>'
+                '<FORM kindOf="original" ver="alt">malu naa.</FORM>'
+                '<TRANSL xml:lang="eng">It is good.</TRANSL></S>'
+                "</TEXT>",
+                encoding="utf-8",
+            )
+            provenance = {
+                "repository": "FixtureRepo",
+                "repository_commit": "a" * 40,
+                "source_path": "sample.xml",
+            }
+            mt_records = mt_records_for_xml(path, directory)
+            off, stats_off = extract_file(
+                path,
+                xml_dir=directory,
+                provenance=provenance,
+                target_codes={"eng"},
+                tags={"S"},
+                mt_records=mt_records,
+            )
+            on, stats_on = extract_file(
+                path,
+                xml_dir=directory,
+                provenance=provenance,
+                target_codes={"eng"},
+                tags={"S"},
+                mt_records=mt_records,
+                include_form_variants=True,
+                variant_profile=MT_PROFILE,
+                variant_profile_hash=MT_PROFILE_HASH,
+            )
+
+            self.assertEqual(len(off), 2)
+            self.assertEqual(stats_off["variant_pairs"], 0)
+            self.assertTrue(all(row.variant_of == "" for row in off))
+            self.assertEqual(len(on), 4)
+            self.assertEqual(stats_on["variant_pairs"], 2)
+            bases = {row.row_id: row for row in on if not row.variant_of}
+            variants = [row for row in on if row.variant_of]
+            self.assertEqual(len(variants), 2)
+            self.assertTrue(
+                all(row.variant_of in bases for row in variants)
+            )
+            variant_texts = {row.formosan_sentence for row in variants}
+            self.assertEqual(variant_texts, {"malu cila.", "malu naa."})
+            self.assertTrue(all(not row.mt_eval_eligible for row in variants))
+            self.assertTrue(all(row.target_text for row in variants))
+            self.assertNotIn(
+                "variant_of",
+                pair_output_columns("english", False),
+            )
+            self.assertEqual(
+                pair_output_columns("english", True)[-1],
+                "variant_of",
+            )
 
     def test_extraction_ids_remain_unique_without_xml_ids(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
