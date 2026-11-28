@@ -229,19 +229,17 @@ def build_run_contract(args, profile: dict) -> dict:
         args.tokenizer,
         args.model,
     )
-    hyperparameters = {
-        key: value
-        for key, value in vars(args).items()
-        if key
-        not in {
-            "output_dir",
-            "resume_from",
-            "corpus_manifest",
-            "validation_report",
-            "setup_manifest",
-            "profile",
-        }
+    excluded = {
+        "output_dir",
+        "resume_from",
+        "corpus_manifest",
+        "validation_report",
+        "setup_manifest",
+        "profile",
     }
+    if not getattr(args, "lexicon_augmentation", False):
+        excluded |= {"lexicon_augmentation", "lexicon_augmentation_probability"}
+    hyperparameters = {key: value for key, value in vars(args).items() if key not in excluded}
     return {
         "schema_version": 3,
         "complete": True,

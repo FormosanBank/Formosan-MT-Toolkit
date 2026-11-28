@@ -4,7 +4,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import torch
 from experiment_config import (
@@ -23,9 +25,17 @@ from mt_common import (
     special_tokens_from_corpus,
 )
 from setup_formosan_nllb200 import realign_embeddings
+from support import add_mt_contract
 from train_directional import (
     metric_improved,
     metric_value,
+)
+from training_data import (
+    BilingualLexicon,
+    augment_batch_lexicon,
+    build_lexicon,
+    prepare_data,
+    substitute_lexicon_pair,
 )
 
 
@@ -54,6 +64,205 @@ class TrainingSamplingTests(unittest.TestCase):
     def test_row_sampling_rejects_unknown_structural_type(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported row types"):
             row_type_sampling_probs(["sentence", "dictionary"], lexical_weight=0.25)
+
+
+class LexiconAugmentationTests(unittest.TestCase):
+    @staticmethod
+    def make_lexicon(pairs: dict[str, str]) -> BilingualLexicon:
+        entries = {headword: frozenset({translation}) for headword, translation in pairs.items()}
+        return BilingualLexicon(
+            entries=entries,
+            pairs=tuple(sorted((headword, translation) for headword, translation in pairs.items())),
+        )
+
+    def test_lexicon_uses_only_train_split_lexeme_rows(self) -> None:
+        frame = pd.DataFrame(
+            {
+                "lang_code": ["ami", "ami", "ami", "ami", "ami"],
+                "formosan_sentence": ["loma", "nira", "talu", "ko", "sasa"],
+                "english_sentence": ["house", "their", "three", "particle", "hut"],
+                "row_type": ["lexeme", "lexeme", "lexeme", "morpheme", "lexeme"],
+                "split": ["train", "validate", "test", "train", "train"],
+            }
+        )
+        lexicon = build_lexicon(frame, "english_sentence")
+        self.assertEqual(set(lexicon), {"ami"})
+        self.assertEqual(
+            lexicon["ami"].entries,
+            {"loma": frozenset({"house"}), "sasa": frozenset({"hut"})},
+        )
+        self.assertEqual(
+            lexicon["ami"].pairs,
+            (("loma", "house"), ("sasa", "hut")),
+        )
+
+    def test_substitution_replaces_one_safe_pair(self) -> None:
+        lexicon = self.make_lexicon({"loma": "house", "nira": "hut"})
+        formosan, target, changed = substitute_lexicon_pair(
+            "mako ko loma niyam.",
+            "The house is big.",
+            lexicon,
+            target_lang="english",
+            probability=1.0,
+            rng=np.random.RandomState(0),
+        )
+        self.assertTrue(changed)
+        self.assertEqual(formosan, "mako ko nira niyam.")
+        self.assertEqual(target, "The hut is big.")
+
+    def test_substitution_handles_chinese_target_without_spaces(self) -> None:
+        lexicon = BilingualLexicon(
+            entries={"loma": frozenset({"房子"}), "nira": frozenset({"小屋"})},
+            pairs=(("loma", "房子"), ("nira", "小屋")),
+        )
+        formosan, target, changed = substitute_lexicon_pair(
+            "mako ko loma.",
+            "這是房子。",
+            lexicon,
+            target_lang="chinese",
+            probability=1.0,
+            rng=np.random.RandomState(0),
+        )
+        self.assertTrue(changed)
+        self.assertEqual(formosan, "mako ko nira.")
+        self.assertEqual(target, "這是小屋。")
+
+    def test_substitution_skips_pairs_without_a_safe_replacement(self) -> None:
+        only_pair = self.make_lexicon({"loma": "house"})
+        self.assertEqual(
+            substitute_lexicon_pair(
+                "mako ko loma niyam.",
+                "The house is big.",
+                only_pair,
+                target_lang="english",
+                probability=1.0,
+                rng=np.random.RandomState(0),
+            ),
+            ("mako ko loma niyam.", "The house is big.", False),
+        )
+        with_kalabu = self.make_lexicon({"loma": "house", "kalabu": "big"})
+        self.assertEqual(
+            substitute_lexicon_pair(
+                "mako ko loma niyam.",
+                "The house is big.",
+                with_kalabu,
+                target_lang="english",
+                probability=1.0,
+                rng=np.random.RandomState(0),
+            ),
+            ("mako ko loma niyam.", "The house is big.", False),
+        )
+
+    def test_substitution_probability_zero_leaves_pair_unchanged(self) -> None:
+        lexicon = self.make_lexicon({"loma": "house", "nira": "hut"})
+        self.assertEqual(
+            substitute_lexicon_pair(
+                "mako ko loma niyam.",
+                "The house is big.",
+                lexicon,
+                target_lang="english",
+                probability=0.0,
+                rng=np.random.RandomState(0),
+            ),
+            ("mako ko loma niyam.", "The house is big.", False),
+        )
+
+    def test_batch_augmentation_refreshes_direction_text_columns(self) -> None:
+        lexicon = self.make_lexicon({"loma": "house", "nira": "hut"})
+        batch = pd.DataFrame(
+            {
+                "lang_code": ["ami", "ami"],
+                "row_type": ["sentence", "lexeme"],
+                "formosan_sentence": ["mako ko loma.", "loma"],
+                "english_sentence": ["The house is big.", "house"],
+                "src_text": ["The house is big.", "house"],
+                "tgt_text": ["mako ko loma.", "loma"],
+            }
+        )
+        augmented, count = augment_batch_lexicon(
+            batch,
+            direction="en2f",
+            target_col="english_sentence",
+            target_lang="english",
+            lexicon=lexicon,
+            probability=1.0,
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(augmented.loc[0, "src_text"], "The hut is big.")
+        self.assertEqual(augmented.loc[0, "tgt_text"], "mako ko nira.")
+        self.assertEqual(augmented.loc[1, "src_text"], "house")
+        self.assertEqual(batch.loc[0, "formosan_sentence"], "mako ko loma.")
+
+    def test_prepare_data_omits_augmentation_contract_when_disabled(self) -> None:
+        frame = pd.DataFrame(
+            {
+                "lang_code": ["ami", "ami", "ami", "ami"],
+                "formosan_sentence": [
+                    "mako ko loma niyam.",
+                    "loma",
+                    "mako ko loma nira.",
+                    "mako ko loma talu.",
+                ],
+                "english_sentence": [
+                    "This is our house.",
+                    "house",
+                    "This is their house.",
+                    "This is three houses.",
+                ],
+                "row_id": ["ami-1", "ami-2", "ami-3", "ami-4"],
+                "row_type": ["sentence", "lexeme", "sentence", "sentence"],
+                "split": ["train", "train", "validate", "test"],
+                "pivot_origin": ["original"] * 4,
+                "source": ["repo/a.xml"] * 4,
+                "dialect": ["Coastal"] * 4,
+            }
+        )
+
+        class Runtime:
+            MODEL_FAMILY = "nllb"
+
+            def format_source(self, row, text, direction, *, target_lang, use_tags):
+                return str(text)
+
+            def task_spec(self, language, direction, *, target_lang):
+                return language
+
+            def validate_task(self, tokenizer, task):
+                return None
+
+        def args(enabled: bool, path: Path) -> SimpleNamespace:
+            return SimpleNamespace(
+                input=path,
+                direction="f2en",
+                target_lang="english",
+                target_col="english_sentence",
+                use_tags=False,
+                validate_tags=False,
+                validation_metadata_mode="default",
+                lexical_row_sampling_weight=0.25,
+                dialect_tag_dropout=0.25,
+                seed=42,
+                lexicon_augmentation=enabled,
+                lexicon_augmentation_probability=0.2,
+            )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "train.csv"
+            add_mt_contract(frame).to_csv(path, index=False)
+            disabled_train, _, disabled = prepare_data(args(False, path), tokenizer=None, runtime=Runtime())
+            enabled_train, _, enabled = prepare_data(args(True, path), tokenizer=None, runtime=Runtime())
+        self.assertNotIn("lexicon_augmentation", disabled)
+        self.assertIsNone(disabled_train["ami"]["lexicon"])
+        self.assertIsNotNone(enabled_train["ami"]["lexicon"])
+        self.assertIn("lexicon_augmentation", enabled)
+        self.assertEqual(
+            enabled["lexicon_augmentation"]["headwords_by_language"],
+            {"ami": 1},
+        )
+        self.assertEqual(
+            enabled["lexicon_augmentation"]["lexicon_source"],
+            "train-split lexeme rows only",
+        )
 
 
 class TrainingMetricTests(unittest.TestCase):

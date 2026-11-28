@@ -24,6 +24,7 @@ from torch.amp import GradScaler, autocast
 from tqdm.auto import trange
 from training_cli import parse_training_args
 from training_data import (
+    augment_batch_lexicon,
     collate_encoded_batches,
     encode_batch,
     evaluate_generation,
@@ -113,6 +114,7 @@ def build_physical_batch(
     encoded_chunks = []
     sampled_languages = []
     metadata_dropout = {"dialect": 0}
+    substitutions = 0
     chunk_count = args.batch_size // args.language_sampling_chunk_size
     for _ in range(chunk_count):
         lang = str(np.random.choice(langs, p=probs))
@@ -126,6 +128,16 @@ def build_physical_batch(
             p=info["row_sampling_probs"],
         )
         batch = df.iloc[sampled]
+        if getattr(args, "lexicon_augmentation", False) and info.get("lexicon") is not None:
+            batch, chunk_substitutions = augment_batch_lexicon(
+                batch,
+                direction=args.direction,
+                target_col=args.target_col,
+                target_lang=args.target_lang,
+                lexicon=info["lexicon"],
+                probability=args.lexicon_augmentation_probability,
+            )
+            substitutions += chunk_substitutions
         source_texts, dropout_counts = training_source_texts(
             batch,
             args=args,
@@ -154,6 +166,7 @@ def build_physical_batch(
         "labels": labels,
         "token_count": token_count,
         "metadata_dropout": metadata_dropout,
+        "lexicon_substitutions": substitutions,
         "sampled_languages": sampled_languages,
     }
 
@@ -221,6 +234,9 @@ def main() -> None:
     write_json(args.output_dir / "data_report.json", data_report)
     write_json(args.output_dir / "validation_sample_manifest.json", validation_sample_manifest(val_by_lang, args))
     serializable_args = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
+    if not getattr(args, "lexicon_augmentation", False):
+        serializable_args.pop("lexicon_augmentation", None)
+        serializable_args.pop("lexicon_augmentation_probability", None)
     model.to(device).train()
     fused_optimizer_active = bool(args.fused_optimizer and device.type == "cuda")
     if runtime.MODEL_FAMILY == "nllb":
@@ -294,6 +310,7 @@ def main() -> None:
     interval_loss = torch.zeros((), device=device)
     interval_tokens = 0
     interval_metadata_dropout = {"dialect": 0}
+    interval_substitutions = 0
     interval_started = time.monotonic()
     actual_step = start_step - 1
     stopped_early = False
@@ -342,6 +359,7 @@ def main() -> None:
                 last_lang = prepared["sampled_languages"][-1]
                 for name, count in prepared["metadata_dropout"].items():
                     interval_metadata_dropout[name] += count
+                interval_substitutions += prepared["lexicon_substitutions"]
                 interval_tokens += prepared["token_count"]
                 with autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                     loss = (
@@ -388,6 +406,8 @@ def main() -> None:
                     if device.type == "cuda"
                     else 0.0,
                 }
+                if getattr(args, "lexicon_augmentation", False):
+                    record["lexicon_substitutions"] = interval_substitutions
                 train_log.write(json.dumps(record) + "\n")
                 train_log.flush()
                 print(json.dumps({"event": "train", **record}), flush=True)
@@ -395,6 +415,7 @@ def main() -> None:
                 interval_loss.zero_()
                 interval_tokens = 0
                 interval_metadata_dropout = {"dialect": 0}
+                interval_substitutions = 0
                 interval_started = time.monotonic()
                 if device.type == "cuda":
                     torch.cuda.reset_peak_memory_stats()

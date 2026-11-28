@@ -71,6 +71,18 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         type=float,
         default=defaults["dialect_tag_dropout"],
     )
+    parser.add_argument(
+        "--lexicon-augmentation",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Replace one train-lexeme headword and its target translation per sampled sentence.",
+    )
+    parser.add_argument(
+        "--lexicon-augmentation-probability",
+        type=float,
+        default=0.2,
+        help="Per-sentence substitution probability when a safe pair exists.",
+    )
     parser.add_argument("--label-smoothing", type=float, default=defaults["label_smoothing"])
     parser.add_argument(
         "--precision",
@@ -177,6 +189,8 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         raise SystemExit("--lexical-row-sampling-weight must be greater than 0 and at most 1.")
     if not 0.0 <= args.dialect_tag_dropout <= 1.0:
         raise SystemExit("--dialect-tag-dropout must be between 0 and 1.")
+    if not 0.0 <= args.lexicon_augmentation_probability <= 1.0:
+        raise SystemExit("--lexicon-augmentation-probability must be between 0 and 1.")
     if args.batch_size <= 0 or args.grad_accum_steps <= 0:
         raise SystemExit("--batch-size and --grad-accum-steps must be positive.")
     if args.language_sampling_chunk_size <= 0:

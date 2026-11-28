@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import dataclass
 
 import nllb_runtime as nllb
 import numpy as np
@@ -16,6 +18,181 @@ from mt_common import (
     row_type_sampling_probs,
 )
 from mt_metrics import bleu_tokenizer_for, score_translations
+
+DEFAULT_LEXICON_AUGMENTATION_PROBABILITY = 0.2
+TOKEN_EDGE_PUNCTUATION = ".,;:!?。，；：！？"
+
+
+@dataclass(frozen=True)
+class BilingualLexicon:
+    """Train-only lexeme pairs for one Formosan language and target language."""
+
+    entries: dict[str, frozenset[str]]
+    pairs: tuple[tuple[str, str], ...]
+
+
+def build_lexicon(
+    train: pd.DataFrame,
+    target_col: str,
+) -> dict[str, BilingualLexicon]:
+    """Build per-language headword-to-translation maps from train lexeme rows.
+
+    Only explicit standalone lexeme rows from the train split are used. A
+    headword must be a single whitespace-delimited token so it can be matched
+    in a sentence without alignment.
+    """
+    if "split" in train.columns:
+        train = train[train["split"].astype(str).str.strip().str.casefold().eq("train")]
+    lexemes = train[train["row_type"].astype(str).str.strip().str.casefold().eq("lexeme")]
+    collected: dict[str, dict[str, set[str]]] = {}
+    for language, headword, translation in lexemes[["lang_code", "formosan_sentence", target_col]].itertuples(
+        index=False,
+        name=None,
+    ):
+        language = str(language).strip().lower()
+        headword = " ".join(str(headword).split())
+        translation = " ".join(str(translation).split())
+        if not language or not headword or not translation or len(headword.split()) != 1:
+            continue
+        collected.setdefault(language, {}).setdefault(headword, set()).add(translation)
+    return {
+        language: BilingualLexicon(
+            entries={head: frozenset(translations) for head, translations in sorted(entries.items())},
+            pairs=tuple(sorted((head, value) for head, values in entries.items() for value in values)),
+        )
+        for language, entries in sorted(collected.items())
+    }
+
+
+def _token_core(token: str) -> tuple[int, int]:
+    """Return the span of a token without attached sentence punctuation."""
+    start = 0
+    while start < len(token) and token[start] in TOKEN_EDGE_PUNCTUATION:
+        start += 1
+    end = len(token)
+    while end > start and token[end - 1] in TOKEN_EDGE_PUNCTUATION:
+        end -= 1
+    return start, end
+
+
+def _occurrences(text: str, needle: str, *, substring: bool) -> list[int]:
+    if substring:
+        starts: list[int] = []
+        start = text.find(needle)
+        while start != -1:
+            starts.append(start)
+            start = text.find(needle, start + 1)
+        return starts
+    return [match.start() for match in re.finditer(rf"(?<!\w){re.escape(needle)}(?!\w)", text)]
+
+
+def substitute_lexicon_pair(
+    formosan_text: str,
+    target_text: str,
+    lexicon: BilingualLexicon | None,
+    *,
+    target_lang: str,
+    probability: float = DEFAULT_LEXICON_AUGMENTATION_PROBABILITY,
+    rng=np.random,
+) -> tuple[str, str, bool]:
+    """Replace one unambiguous Formosan token and its target translation.
+
+    A pair is safe when the headword occurs once in the Formosan text, its
+    lexicon translation occurs once in the target, and another lexicon pair
+    introduces neither an existing Formosan token nor an existing target string.
+    English targets match on word boundaries; Chinese targets match as
+    substrings because they have no word spacing.
+    """
+    if lexicon is None or probability <= 0.0 or not formosan_text.strip() or not target_text.strip():
+        return formosan_text, target_text, False
+    tokens = list(re.finditer(r"\S+", formosan_text))
+    cores = [_token_core(match.group()) for match in tokens]
+    core_texts = [match.group()[start:end] for match, (start, end) in zip(tokens, cores, strict=True)]
+    substring_target = target_lang == "chinese"
+    candidates: list[tuple[int, str, str]] = []
+    for index, headword in enumerate(core_texts):
+        translations = lexicon.entries.get(headword)
+        if not translations or core_texts.count(headword) != 1:
+            continue
+        for translation in sorted(translations):
+            if len(_occurrences(target_text, translation, substring=substring_target)) == 1:
+                candidates.append((index, headword, translation))
+    source_cores = set(core_texts)
+    safe_pairs = [
+        (new_headword, new_translation)
+        for new_headword, new_translation in lexicon.pairs
+        if new_headword not in source_cores
+        and not _occurrences(target_text, new_translation, substring=substring_target)
+    ]
+    candidates = [
+        candidate for candidate in candidates if any(pair[1] != candidate[2] for pair in safe_pairs)
+    ]
+    if not candidates:
+        return formosan_text, target_text, False
+    if float(rng.random()) >= probability:
+        return formosan_text, target_text, False
+    token_index, headword, translation = candidates[int(rng.randint(len(candidates)))]
+    replacements = [pair for pair in safe_pairs if pair[1] != translation]
+    new_headword, new_translation = replacements[int(rng.randint(len(replacements)))]
+    span = tokens[token_index]
+    prefix, suffix = cores[token_index]
+    new_formosan = (
+        formosan_text[: span.start()]
+        + span.group()[:prefix]
+        + new_headword
+        + span.group()[suffix:]
+        + formosan_text[span.end() :]
+    )
+    start = _occurrences(target_text, translation, substring=substring_target)[0]
+    new_target = target_text[:start] + new_translation + target_text[start + len(translation) :]
+    return new_formosan, new_target, True
+
+
+def augment_batch_lexicon(
+    batch: pd.DataFrame,
+    *,
+    direction: str,
+    target_col: str,
+    target_lang: str,
+    lexicon: BilingualLexicon | None,
+    probability: float = DEFAULT_LEXICON_AUGMENTATION_PROBABILITY,
+) -> tuple[pd.DataFrame, int]:
+    """Apply dictionary substitution to sentence rows and refresh text columns."""
+    if lexicon is None or probability <= 0.0 or batch.empty:
+        return batch, 0
+    output = batch.reset_index(drop=True).copy()
+    formosan_values = output["formosan_sentence"].astype(str).tolist()
+    target_values = output[target_col].astype(str).tolist()
+    row_types = output["row_type"].astype(str).str.strip().str.casefold().tolist()
+    substitutions = 0
+    for position, (formosan_text, target_text, row_type) in enumerate(
+        zip(formosan_values, target_values, row_types, strict=True)
+    ):
+        if row_type != "sentence":
+            continue
+        new_formosan, new_target, changed = substitute_lexicon_pair(
+            formosan_text,
+            target_text,
+            lexicon,
+            target_lang=target_lang,
+            probability=probability,
+        )
+        if not changed:
+            continue
+        formosan_values[position] = new_formosan
+        target_values[position] = new_target
+        substitutions += 1
+    if not substitutions:
+        return batch, 0
+    output["formosan_sentence"] = formosan_values
+    output[target_col] = target_values
+    if is_formosan_to_target(direction):
+        output["src_text"] = formosan_values
+        output["tgt_text"] = target_values
+    else:
+        output["src_text"] = target_values
+        output["tgt_text"] = formosan_values
+    return output, substitutions
 
 
 def prepare_data(
@@ -86,6 +263,8 @@ def prepare_data(
     ).astype(str)
     if not val["row_type"].astype(str).eq("sentence").all():
         raise SystemExit("Validation must contain sentence rows only")
+    lexicon_enabled = bool(getattr(args, "lexicon_augmentation", False))
+    lexicons = build_lexicon(train, args.target_col) if lexicon_enabled else {}
 
     train_by_lang = {}
     val_by_lang = {}
@@ -133,6 +312,7 @@ def prepare_data(
             "df": normalized_train,
             "row_sampling_probs": np.asarray(sampling_probs, dtype=np.float64),
             "task": task,
+            "lexicon": lexicons.get(lang) if lexicon_enabled else None,
         }
         if not val_sub.empty:
             val_by_lang[lang] = {
@@ -142,50 +322,56 @@ def prepare_data(
 
     if not train_by_lang:
         raise SystemExit("No supported Formosan languages found in train rows.")
-    return (
-        train_by_lang,
-        val_by_lang,
-        {
-            "input_rows": int(len(df)),
-            "train_rows": int(len(train)),
-            "validate_rows": int(len(val)),
-            "direction": args.direction,
-            "model_family": runtime.MODEL_FAMILY,
-            "target_lang": args.target_lang,
-            "target_col": args.target_col,
-            "use_tags": bool(args.use_tags),
-            "standard_rows": int(df["kindOf"].astype(str).str.lower().eq("standard").sum()),
-            "validation_metadata_fallback": validation_metadata_fallback,
-            "validation_metadata_mode": args.validation_metadata_mode,
-            "training_metadata_fallback": training_metadata_fallback,
-            "dialect_tag_dropout": float(args.dialect_tag_dropout),
-            "row_type_sampling": {
-                "sentence_weight": 1.0,
-                "lexical_weight": float(args.lexical_row_sampling_weight),
-                "basis": "explicit XML row_type within each selected language",
-                "train_by_language": {
-                    lang: {
-                        str(row_type): int(count)
-                        for row_type, count in info["df"]["row_type"].value_counts().sort_index().items()
-                    }
-                    for lang, info in train_by_lang.items()
-                },
+    report = {
+        "input_rows": int(len(df)),
+        "train_rows": int(len(train)),
+        "validate_rows": int(len(val)),
+        "direction": args.direction,
+        "model_family": runtime.MODEL_FAMILY,
+        "target_lang": args.target_lang,
+        "target_col": args.target_col,
+        "use_tags": bool(args.use_tags),
+        "standard_rows": int(df["kindOf"].astype(str).str.lower().eq("standard").sum()),
+        "validation_metadata_fallback": validation_metadata_fallback,
+        "validation_metadata_mode": args.validation_metadata_mode,
+        "training_metadata_fallback": training_metadata_fallback,
+        "dialect_tag_dropout": float(args.dialect_tag_dropout),
+        "row_type_sampling": {
+            "sentence_weight": 1.0,
+            "lexical_weight": float(args.lexical_row_sampling_weight),
+            "basis": "explicit XML row_type within each selected language",
+            "train_by_language": {
+                lang: {
+                    str(row_type): int(count)
+                    for row_type, count in info["df"]["row_type"].value_counts().sort_index().items()
+                }
+                for lang, info in train_by_lang.items()
             },
-            "synthetic_train_rows": int(
-                train.get(
-                    "pivot_origin",
-                    pd.Series("original", index=train.index),
-                )
-                .astype(str)
-                .eq("synthetic")
-                .sum()
-            ),
-            "synthetic_validate_rows": int(pivot_origin.eq("synthetic").sum()),
-            "human_validate_rows": int((~pivot_origin.eq("synthetic")).sum()),
-            "train_by_language": {key: int(len(value["df"])) for key, value in train_by_lang.items()},
-            "validate_by_language": {key: int(len(value["df"])) for key, value in val_by_lang.items()},
         },
-    )
+        "synthetic_train_rows": int(
+            train.get(
+                "pivot_origin",
+                pd.Series("original", index=train.index),
+            )
+            .astype(str)
+            .eq("synthetic")
+            .sum()
+        ),
+        "synthetic_validate_rows": int(pivot_origin.eq("synthetic").sum()),
+        "human_validate_rows": int((~pivot_origin.eq("synthetic")).sum()),
+        "train_by_language": {key: int(len(value["df"])) for key, value in train_by_lang.items()},
+        "validate_by_language": {key: int(len(value["df"])) for key, value in val_by_lang.items()},
+    }
+    if lexicon_enabled:
+        report["lexicon_augmentation"] = {
+            "enabled": True,
+            "seed": int(args.seed),
+            "probability": float(args.lexicon_augmentation_probability),
+            "lexicon_source": "train-split lexeme rows only",
+            "headwords_by_language": {lang: len(lexicon.entries) for lang, lexicon in lexicons.items()},
+            "pairs_by_language": {lang: len(lexicon.pairs) for lang, lexicon in lexicons.items()},
+        }
+    return train_by_lang, val_by_lang, report
 
 
 def encode_batch(

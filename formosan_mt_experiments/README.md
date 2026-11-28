@@ -24,6 +24,13 @@ Training selects languages with probability proportional to
 Repository names, source paths, and guessed domains do not affect training
 probability or model inputs.
 
+Dictionary substitution is opt-in with `--lexicon-augmentation`. It builds a
+per-language lexicon from train-split lexeme rows only, then replaces one
+unambiguous headword and its verbatim target translation with another lexicon
+pair in 20% of eligible sampled sentences. `--lexicon-augmentation-probability`
+changes that rate. Validation and test rows are never augmented, and the run
+manifest records the seed, rate, and lexicon sizes.
+
 ## Required Corpus Contract
 
 Use only `big_corpus_<en|zh>_in_domain_hard.csv` from a completed v3 provenance

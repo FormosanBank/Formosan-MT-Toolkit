@@ -101,6 +101,7 @@ add_override WEIGHT_DECAY --weight-decay
 add_override MAX_GRAD_NORM --max-grad-norm
 add_override LANGUAGE_SAMPLING_ALPHA --language-sampling-alpha
 add_override LEXICAL_ROW_SAMPLING_WEIGHT --lexical-row-sampling-weight
+add_override LEXICON_AUGMENTATION_PROBABILITY --lexicon-augmentation-probability
 add_override SEED --seed
 add_override SAVE_INTERVAL --save-interval
 add_override EVAL_INTERVAL --eval-interval
@@ -129,6 +130,21 @@ if [[ -n "${FUSED_OPTIMIZER:-}" ]]; then
       ;;
     *)
       echo "Invalid FUSED_OPTIMIZER=${FUSED_OPTIMIZER}" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+if [[ -n "${LEXICON_AUGMENTATION:-}" ]]; then
+  case "${LEXICON_AUGMENTATION}" in
+    1|true|TRUE|yes|YES)
+      train_command+=(--lexicon-augmentation)
+      ;;
+    0|false|FALSE|no|NO)
+      train_command+=(--no-lexicon-augmentation)
+      ;;
+    *)
+      echo "Invalid LEXICON_AUGMENTATION=${LEXICON_AUGMENTATION}" >&2
       exit 1
       ;;
   esac
