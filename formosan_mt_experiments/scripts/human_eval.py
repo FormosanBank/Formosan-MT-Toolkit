@@ -176,6 +176,9 @@ def build_sheets(selected: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 def run_export(args: argparse.Namespace) -> None:
     if args.segments_per_language <= 0:
         raise SystemExit("--segments-per-language must be positive")
+    output: Path = args.output_dir
+    if any((output / name).exists() for name in ("segments.csv", "answer_key.csv")):
+        raise SystemExit(f"A kit already exists in {output}; choose another --output-dir to keep its judgments")
     baseline, system = load_pair(args.baseline, args.system)
     selected = select_segments(
         baseline,
@@ -186,9 +189,9 @@ def run_export(args: argparse.Namespace) -> None:
     if selected.empty:
         raise SystemExit("No segments selected from the prediction files")
     sheet, key = build_sheets(selected)
-    output: Path = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
-    sheet.to_csv(output / "segments.csv", index=False)
+    # Excel needs the byte order mark to read Chinese text as UTF-8.
+    sheet.to_csv(output / "segments.csv", index=False, encoding="utf-8-sig")
     key.to_csv(output / "answer_key.csv", index=False)
     by_language = selected["lang_code"].value_counts().sort_index().to_dict()
     write_json(

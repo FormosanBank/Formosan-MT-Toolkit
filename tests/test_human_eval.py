@@ -199,6 +199,24 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(row.output_b, expected_b)
         self.assertNotIn("a_role", sheet.columns)
 
+    def test_export_opens_in_excel_and_never_overwrites_a_kit(self) -> None:
+        command = [
+            "export",
+            "--baseline",
+            str(self.baseline_path),
+            "--system",
+            str(self.system_path),
+            "--output-dir",
+            str(self.directory / "kit"),
+        ]
+        run(command)
+        segments = self.directory / "kit" / "segments.csv"
+        completed = segments.read_bytes()
+        self.assertTrue(completed.startswith(b"\xef\xbb\xbf"))
+        with self.assertRaisesRegex(SystemExit, "already exists"):
+            run([*command, "--seed", "9"])
+        self.assertEqual(segments.read_bytes(), completed)
+
     def test_export_refuses_mismatched_predictions(self) -> None:
         system = pd.read_csv(self.system_path, dtype=str, keep_default_na=False)
         system.loc[0, "ref"] = "another reference"
