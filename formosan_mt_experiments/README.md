@@ -299,6 +299,42 @@ Each chrF++ difference also gets a size label:
 The bounds round the chrF differences that matched human rankings in Kocmi et
 al. 2024. The script also warns about languages with fewer than 500 segments.
 
+## Human Evaluation
+
+Automatic metrics are not validated for Formosan, so confirm a step change with
+a small blind side-by-side check. `human_eval.py export` samples up to 120
+segments per direction and language, stratified by source corpus and length
+bin, and randomizes the system order on every row:
+
+```bash
+python scripts/human_eval.py export \
+  --baseline "$BASELINE_REPORT/predictions.csv" \
+  --system "$SYSTEM_REPORT/predictions.csv" \
+  --output-dir human_eval/f2en \
+  --seed 42
+```
+
+Both prediction files must come from the same corpus build and direction.
+Give annotators `segments.csv` only. It holds the source, reference, outputs A
+and B, and empty `preference` and `error_notes` columns. Annotators enter `A`,
+`B`, or `tie` under `preference` and can add a short error span note. They
+never receive `answer_key.csv`.
+
+Score completed sheets with:
+
+```bash
+python scripts/human_eval.py score \
+  --segments human_eval/f2en/segments.csv \
+  --key human_eval/f2en/answer_key.csv \
+  --output-json human_eval/f2en/preferences.json
+```
+
+The report gives overall and per-language win, tie, and preference rates, a
+95% Wilson interval for the decisive win rate, and a two-sided sign test
+p-value. Blank preferences count as unjudged and are excluded from the rates.
+Run one session per direction, pair bilingual annotators with the languages
+they know, and use at least two annotators per language when possible.
+
 ## Component Ownership
 
 | Component | Responsibility |
@@ -313,6 +349,7 @@ al. 2024. The script also warns about languages with fewer than 500 segments.
 | `evaluate_directional.py` | Selected-checkpoint test evaluation. |
 | `mt_metrics.py` | Sentence statistics, chrF++, BLEU, chrF2, TER, intervals, and paired tests. |
 | `compare_predictions.py` | Paired significance test between two systems. |
+| `human_eval.py` | Blind side-by-side sample export and preference scoring. |
 | `bootstrap_predictions.py` | Adds intervals to an existing report. |
 | `publish_huggingface_models.py` | Audited standalone Hub packages. |
 | `slurm/submit_directional_experiment.sh` | Idempotent Slurm DAG. |
