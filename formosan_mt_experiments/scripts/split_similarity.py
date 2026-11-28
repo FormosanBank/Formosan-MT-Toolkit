@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 import pandas as pd
+from mt_common import variant_row_mask
 
 CHARACTER_NGRAM_ORDERS = (3, 4, 5)
 
@@ -434,8 +435,14 @@ def group_safe_evaluation_mask(
     human_candidate: pd.Series,
     group_ids: pd.Series,
 ) -> pd.Series:
-    """Keep only human groups that can move intact into evaluation."""
-    fully_eligible = human_candidate.groupby(group_ids).transform("all")
+    """Keep only human groups that can move intact into evaluation.
+
+    FORM variant rows share their base row's leakage group, but they are
+    always train-only. They therefore do not make an otherwise eligible group
+    unsafe.
+    """
+    group_members = human_candidate | variant_row_mask(frame)
+    fully_eligible = group_members.groupby(group_ids).transform("all")
     one_source = (
         frame["_source_corpus"]
         .groupby(group_ids)

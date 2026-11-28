@@ -37,8 +37,9 @@ domain tags.
 - 70/10/20 train/validation/test proportions from deduplicated human English
   pairs and 85/5/10 from deduplicated human Chinese pairs in every language,
   with capacity-aware source-corpus representation;
-- human sentence references only in evaluation; synthetic pivots are appended
-  to training after the human split;
+- human sentence references only in evaluation; synthetic pivots and `ver=alt`
+  FORM variant augmentation rows are appended to training after the human
+  split, and a variant is dropped when its base row is in validation or test;
 - evaluation rows sampled uniformly from eligible sentences within each
   language and source, never ranked by length;
 - no lexical, morpheme, short, or ambiguous-normalization

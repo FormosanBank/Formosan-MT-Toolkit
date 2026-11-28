@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 from experiment_config import load_corpus_pipeline_config
-from mt_common import weighted_apportioned_counts
+from mt_common import train_only_rows, weighted_apportioned_counts
 
 SPLIT_DEFAULTS = load_corpus_pipeline_config()["splits"]
 
@@ -246,15 +246,7 @@ def source_stratum_targets(
     for language, language_frame in frame.groupby("lang_code", sort=True):
         language_key = str(language)
         eligible = language_frame[candidate_mask.loc[language_frame.index]]
-        synthetic = (
-            language_frame.get(
-                "pivot_origin",
-                pd.Series("original", index=language_frame.index),
-            )
-            .astype(str)
-            .eq("synthetic")
-        )
-        human_frame = language_frame[~synthetic]
+        human_frame = language_frame[~train_only_rows(language_frame)]
         source_rows = {
             str(source): len(group)
             for source, group in human_frame.groupby("_source_corpus", sort=True)
@@ -370,14 +362,11 @@ def source_assignment_tolerance(
     candidate_mask: pd.Series,
 ) -> int:
     source_frame = frame.loc[indexes]
-    synthetic = source_frame.get(
-        "pivot_origin",
-        pd.Series("original", index=source_frame.index),
-    ).astype(str).eq("synthetic")
+    train_only = train_only_rows(source_frame)
     return max(
         2,
         math.ceil(
-            int((~synthetic).sum())
+            int((~train_only).sum())
             * SPLIT_DEFAULTS["source_ratio_tolerance"]
         ),
         group_assignment_tolerance(indexes, group_ids, candidate_mask),

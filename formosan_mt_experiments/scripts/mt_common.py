@@ -99,6 +99,22 @@ def normalize_text(value: object) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def variant_row_mask(frame: pd.DataFrame) -> pd.Series:
+    """Rows extracted from a ``ver=alt`` FORM variant of another row."""
+    values = frame.get("variant_of", pd.Series("", index=frame.index))
+    values = values.where(values.notna(), "")
+    return values.astype(str).str.strip().ne("")
+
+
+def train_only_rows(frame: pd.DataFrame) -> pd.Series:
+    """Rows that may enter training only: synthetic pivots and FORM variants."""
+    origin = frame.get(
+        "pivot_origin",
+        pd.Series("original", index=frame.index),
+    ).astype(str)
+    return origin.eq("synthetic") | variant_row_mask(frame)
+
+
 def skeleton_text(value: object) -> str:
     """Aggressive near-duplicate key: normalized letters/numbers/CJK only."""
     text = normalize_text(value)

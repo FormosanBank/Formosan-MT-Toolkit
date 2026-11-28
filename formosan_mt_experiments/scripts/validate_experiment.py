@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
@@ -29,6 +30,7 @@ SPLIT_VALIDATION_COLUMNS = {
     "xml_unit_context",
     "split",
     "pivot_origin",
+    "variant_of",
     "translation_kind",
 }
 
@@ -74,12 +76,18 @@ def main() -> None:
         args.target_col,
     )
     target_col = args.target_col or target_col_for(target_lang)
+    optional_columns: set[str] = set()
+    with args.input.open("r", encoding="utf-8-sig", newline="") as handle:
+        header = next(csv.reader(handle), [])
+    if "variant_of" in header:
+        optional_columns.add("variant_of")
     frame = read_parallel_csv(
         args.input,
         target_col=target_col,
         columns=sorted(
             REQUIRED_PROVENANCE
             | {"split", "pivot_origin", "translation_kind"}
+            | optional_columns
         ),
     )
     if "split" not in frame:
@@ -159,6 +167,8 @@ def main() -> None:
     print(
         "  eval: "
         f"synthetic={split_validation['synthetic_eval_rows']:,}, "
+        f"variants={split_validation['variant_eval_rows']:,}, "
+        f"variant-base-in-eval={split_validation['variant_base_eval_rows']:,}, "
         f"lexical-like={split_validation['lexical_like_eval_rows']:,}, "
         f"gloss={split_validation['gloss_translation_rows'] + split_validation['annotation_gloss_rows']:,}, "
         f"malformed={split_validation['malformed_escaping_rows']:,}, "

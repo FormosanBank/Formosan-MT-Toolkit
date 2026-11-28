@@ -17,6 +17,8 @@ from mt_common import (
     evaluation_candidate_mask,
     mt_standard_contract,
     source_corpus,
+    train_only_rows,
+    variant_row_mask,
     weighted_apportioned_counts,
 )
 from validation_similarity import (
@@ -221,8 +223,32 @@ def validate_splits(
         "pivot_origin",
         pd.Series("original", index=keyed.index),
     ).astype(str)
+    variant_mask = variant_row_mask(keyed)
+    train_only = train_only_rows(keyed)
     synthetic_eval_rows = int(
         (pivot_origin.eq("synthetic") & split.isin(EVAL_SPLITS)).sum()
+    )
+    variant_eval_rows = int((variant_mask & split.isin(EVAL_SPLITS)).sum())
+    row_split = pd.Series(split.to_numpy(), index=keyed["row_id"].astype(str))
+    variant_indexes = keyed.index[variant_mask]
+    if "variant_of" in keyed.columns:
+        variant_base = (
+            keyed.loc[variant_indexes, "variant_of"].astype(str).str.strip()
+        )
+    else:
+        variant_base = pd.Series(dtype="object")
+    mapped_base_split = variant_base.map(row_split)
+    variant_base_eval_rows = int(
+        (
+            split.loc[variant_indexes].eq("train")
+            & mapped_base_split.isin(EVAL_SPLITS)
+        ).sum()
+    )
+    variant_unknown_base_rows = int(
+        (
+            split.loc[variant_indexes].eq("train")
+            & mapped_base_split.isna()
+        ).sum()
     )
     mt_eval_eligible = bool_series(
         keyed["mt_eval_eligible"],
@@ -398,7 +424,8 @@ def validate_splits(
         eligible_group = group[group_candidate]
         group_split = group["split"].astype(str).str.lower()
         group_synthetic = pivot_origin.loc[group.index].eq("synthetic")
-        human_rows = int((~group_synthetic).sum())
+        group_train_only = train_only.loc[group.index]
+        human_rows = int((~group_train_only).sum())
         report_language = report_languages.get(language_key, {})
         reported_human_rows = int(report_language.get("human_rows", human_rows))
         test_rows = int(group_split.eq("test").sum())
@@ -422,6 +449,8 @@ def validate_splits(
             "rows": len(group),
             "human_rows": human_rows,
             "synthetic_rows": int(group_synthetic.sum()),
+            "variant_rows": int(variant_mask.loc[group.index].sum()),
+            "train_only_rows": int(group_train_only.sum()),
             "reported_human_rows": reported_human_rows,
             "output_rows": len(group),
             "eligible_sentence_rows": len(eligible_group),
@@ -462,10 +491,10 @@ def validate_splits(
     source_distribution_tvd: dict[str, dict[str, float]] = {}
     for language, language_frame in keyed.groupby("lang_code", sort=True):
         language_key = str(language)
-        language_synthetic = pivot_origin.loc[language_frame.index].eq("synthetic")
-        human_language = language_frame[~language_synthetic]
+        language_train_only = train_only.loc[language_frame.index]
+        human_language = language_frame[~language_train_only]
         eligible_language = language_frame[
-            candidate.loc[language_frame.index] & ~language_synthetic
+            candidate.loc[language_frame.index] & ~language_train_only
         ]
         report_sources = (
             split_report.get("source_strata", {}).get(language_key, {})
@@ -543,7 +572,7 @@ def validate_splits(
             source_key = str(source)
             source_split = source_frame["split"].astype(str).str.lower()
             total = int(all_distribution.get(source_key, len(source_frame)))
-            source_human = ~pivot_origin.loc[source_frame.index].eq("synthetic")
+            source_human = ~train_only.loc[source_frame.index]
             eligible_rows = int(
                 (candidate.loc[source_frame.index] & source_human).sum()
             )
@@ -611,7 +640,12 @@ def validate_splits(
         and not source_ratio_failures
         and not length_balance_failures
         and not split_report_errors
-        and (not require_human_eval or synthetic_eval_rows == 0)
+        and (
+            not require_human_eval
+            or (synthetic_eval_rows == 0 and variant_eval_rows == 0)
+        )
+        and variant_base_eval_rows == 0
+        and variant_unknown_base_rows == 0
         and mt_ineligible_eval_rows == 0
         and ambiguous_normalization_eval_rows == 0
         and lexical_eval_rows == 0
@@ -642,6 +676,9 @@ def validate_splits(
         "unknown_splits": unknown_splits,
         "duplicate_pairs": duplicate_pairs,
         "synthetic_eval_rows": synthetic_eval_rows,
+        "variant_eval_rows": variant_eval_rows,
+        "variant_base_eval_rows": variant_base_eval_rows,
+        "variant_unknown_base_rows": variant_unknown_base_rows,
         "synthetic_eval_allowed": not require_human_eval,
         "mt_ineligible_eval_rows": mt_ineligible_eval_rows,
         "ambiguous_normalization_eval_rows": ambiguous_normalization_eval_rows,
