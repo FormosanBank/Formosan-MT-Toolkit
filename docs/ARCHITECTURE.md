@@ -393,8 +393,10 @@ weights.
 dialect tags are the headline score; oracle dialect tags are a separate
 diagnostic. Reports lead with chrF++ and include BLEU, chrF2, TER, sacreBLEU signatures,
 exact/empty/length diagnostics, and language/source/dialect/length slices.
-They give both the pooled score and the macro average over languages, each
-with language-stratified bootstrap confidence intervals.
+They give the pooled score and the macro average over languages, each with a
+language-stratified bootstrap confidence interval. A source-balanced macro over
+corpora with at least 30 test segments uses source-stratified intervals, and a
+long-sentence summary covers the top source-length bin.
 
 `mt_metrics.py` extracts per-sentence sufficient statistics once per
 hypothesis set. Slices, resamples, and `compare_predictions.py`, the paired

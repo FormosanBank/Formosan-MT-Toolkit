@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Add stratified confidence intervals to a completed evaluation report."""
+"""Add stratified confidence intervals to a completed evaluation report.
+
+This also fills the source-balanced macro and long-sentence sections, so a
+report scored with zero bootstrap samples gains all of its intervals here.
+"""
 
 from __future__ import annotations
 
@@ -9,9 +13,16 @@ from pathlib import Path
 
 import pandas as pd
 from mt_common import write_json
-from mt_metrics import bootstrap_confidence_intervals, sentence_statistics
+from mt_metrics import (
+    MIN_SOURCE_SEGMENTS,
+    bootstrap_confidence_intervals,
+    long_sentence_report,
+    macro_report,
+    sentence_statistics,
+)
 
-REQUIRED_COLUMNS = {"hyp_default", "ref", "lang_code"}
+REQUIRED_COLUMNS = {"hyp_default", "ref", "lang_code", "source_corpus", "length_bin"}
+OPTIONAL_COLUMNS = {"src"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,7 +46,7 @@ def main() -> None:
         raise SystemExit("Headline evaluation is not complete")
     predictions = pd.read_csv(
         args.predictions,
-        usecols=lambda name: name in REQUIRED_COLUMNS,
+        usecols=lambda name: name in REQUIRED_COLUMNS | OPTIONAL_COLUMNS,
         dtype=str,
         keep_default_na=False,
     )
@@ -48,19 +59,35 @@ def main() -> None:
     statistics = sentence_statistics(
         predictions["hyp_default"].tolist(),
         predictions["ref"].tolist(),
+        sources=predictions["src"].tolist() if "src" in predictions else None,
         lowercase=bool(metrics.get("lowercase_bleu", False)),
         bleu_tokenize=str(metrics.get("bleu_tokenize") or "13a"),
     )
+    languages = predictions["lang_code"].tolist()
     metrics["bootstrap_95_ci"] = {
         "status": "complete",
         "stratification": "language",
         **bootstrap_confidence_intervals(
             statistics,
-            strata=predictions["lang_code"].tolist(),
+            strata=languages,
             samples=args.samples,
             seed=args.seed,
         ),
     }
+    metrics["macro_by_source_corpus"] = macro_report(
+        statistics,
+        predictions["source_corpus"].tolist(),
+        min_stratum_size=MIN_SOURCE_SEGMENTS,
+        samples=args.samples,
+        seed=args.seed,
+    )
+    metrics["long_sentences"] = long_sentence_report(
+        statistics,
+        predictions["length_bin"].tolist(),
+        languages,
+        samples=args.samples,
+        seed=args.seed,
+    )
     write_json(args.metrics, metrics)
     print(f"bootstrap metrics: {args.metrics}")
 
