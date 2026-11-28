@@ -14,7 +14,7 @@ from clean_xml import (
 )
 from make_corpus import extract_file
 from support import mt_records_for_xml
-from xml_repairs import repair_mt_xml_structure
+from xml_repairs import quarantine_ambiguous_forms, repair_mt_xml_structure
 
 
 class StandardTierTests(unittest.TestCase):
@@ -352,20 +352,144 @@ class StandardTierTests(unittest.TestCase):
                 "happy",
             )
 
-    def test_mt_xml_repair_rejects_substantive_untyped_content(self) -> None:
+    def test_mt_xml_repair_quarantines_substantive_untyped_content(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            self.write_xml(
+            untyped = "untyped words " * 20
+            path = self.write_xml(
                 directory,
-                '<S id="s1">untyped words'
-                '<FORM kindOf="standard">malu</FORM></S>',
+                f'<S id="bad">{untyped}'
+                '<FORM kindOf="standard">malu</FORM>'
+                '<W id="nested"><FORM kindOf="standard">malu</FORM></W></S>'
+                '<S id="good"><FORM kindOf="standard">masalu</FORM></S>',
             )
-            tag_transform_sources(directory)
-            with self.assertRaisesRegex(
-                SystemExit,
-                "Substantive untyped content",
-            ):
-                repair_mt_xml_structure(directory)
+            records = tag_transform_sources(directory)
+            stats, repairs, dispositions = repair_mt_xml_structure(directory)
+            inventory = finalize_transform_inventory(directory, records, dispositions)
+            self.assertEqual(
+                [unit.get("id") for unit in ET.parse(path).getroot()],
+                ["good"],
+            )
+            self.assertEqual(
+                {row["xml_id"]: row["disposition"] for row in inventory},
+                {
+                    "bad": "quarantined_untyped_content",
+                    "nested": "quarantined_untyped_content",
+                    "good": "retained",
+                },
+            )
+            self.assertEqual(stats, {"untyped_content_units_quarantined": 1})
+            self.assertEqual(len(repairs), 1)
+            self.assertEqual(repairs[0]["repair"], "quarantine_untyped_content")
+            self.assertEqual(repairs[0]["units_removed"], 2)
+            self.assertEqual(repairs[0]["content"], untyped[:200])
+
+    def test_units_without_one_source_form_are_quarantined(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = self.write_xml(
+                directory,
+                '<S id="good"><FORM kindOf="original">malu</FORM></S>'
+                '<S id="two-untyped"><FORM>malu</FORM><FORM>masalu</FORM></S>'
+                '<S id="alternate-only"><FORM kindOf="alternate">malu</FORM></S>'
+                '<S id="two-originals"><FORM kindOf="original">malu</FORM>'
+                '<FORM kindOf="original">masalu</FORM></S>'
+                '<S id="no-form"><AUDIO file="a.wav"/></S>',
+            )
+            records = tag_transform_sources(directory)
+            repairs, dispositions = quarantine_ambiguous_forms(directory)
+            ensure_standard_tiers(directory)
+            inventory = finalize_transform_inventory(directory, records, dispositions)
+            self.assertEqual(
+                [unit.get("id") for unit in ET.parse(path).getroot()],
+                ["good", "no-form"],
+            )
+            self.assertEqual(
+                {row["xml_id"]: row["disposition"] for row in inventory},
+                {
+                    "good": "retained",
+                    "two-untyped": "quarantined_no_original_form",
+                    "alternate-only": "quarantined_no_original_form",
+                    "two-originals": "quarantined_duplicate_form_tier",
+                    "no-form": "retained",
+                },
+            )
+            self.assertEqual(
+                [row["repair"] for row in repairs],
+                [
+                    "quarantine_no_original_form",
+                    "quarantine_no_original_form",
+                    "quarantine_duplicate_form_tier",
+                ],
+            )
+
+    def test_quarantined_word_keeps_its_sentence_and_trailing_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = self.write_xml(
+                directory,
+                '<S id="s1"><FORM kindOf="standard">malu</FORM>'
+                '<W id="w1"><FORM>a</FORM><FORM>b</FORM></W>stray words</S>',
+            )
+            records = tag_transform_sources(directory)
+            _, form_dispositions = quarantine_ambiguous_forms(directory)
+            sentence = ET.parse(path).getroot().find("./S")
+            self.assertIsNone(sentence.find("W"))
+            self.assertEqual(sentence.find("FORM").tail, "stray words")
+
+            _, _, dispositions = repair_mt_xml_structure(directory)
+            inventory = finalize_transform_inventory(
+                directory,
+                records,
+                {**form_dispositions, **dispositions},
+            )
+            self.assertEqual(
+                {row["xml_id"]: row["disposition"] for row in inventory},
+                {
+                    "s1": "quarantined_untyped_content",
+                    "w1": "quarantined_no_original_form",
+                },
+            )
+
+    def test_form_variants_never_become_extracted_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            translation = '<TRANSL xml:lang="eng">They are here.</TRANSL>'
+            path = self.write_xml(
+                directory,
+                '<S id="alt"><FORM kindOf="original" ver="alt">altoriginal</FORM>'
+                '<FORM kindOf="original">baseoriginal</FORM>'
+                '<FORM kindOf="standard" ver="alt">altstandard</FORM>'
+                f'<FORM kindOf="standard">basestandard</FORM>{translation}</S>'
+                '<S id="alternate"><FORM kindOf="alternate">alternate</FORM>'
+                f'<FORM kindOf="original">onlyoriginal</FORM>{translation}</S>',
+            )
+            records = tag_transform_sources(directory)
+            repairs, dispositions = quarantine_ambiguous_forms(directory)
+            ensure_standard_tiers(directory)
+            inventory = finalize_transform_inventory(directory, records, dispositions)
+            expected = {"alt": "basestandard", "alternate": "onlyoriginal"}
+            self.assertEqual(repairs, [])
+            self.assertEqual(
+                {row["xml_id"]: row["formosan_source_standard"] for row in inventory},
+                expected,
+            )
+            pairs, _ = extract_file(
+                path,
+                xml_dir=directory,
+                provenance={
+                    "repository": "FixtureRepo",
+                    "repository_commit": "a" * 40,
+                    "source_path": "sample.xml",
+                },
+                target_codes={"eng"},
+                tags={"S"},
+                mt_records=mt_records_for_xml(path, directory),
+            )
+            self.assertEqual(
+                {pair.xml_id: pair.formosan_sentence for pair in pairs},
+                expected,
+            )
 
     def test_alt_version_forms_do_not_count_as_duplicate_tiers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

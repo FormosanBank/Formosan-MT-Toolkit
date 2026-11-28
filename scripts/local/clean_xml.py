@@ -39,7 +39,11 @@ from qc_reporting import (
     summarize_validator_findings,
 )
 from tqdm import tqdm
-from xml_repairs import base_forms, repair_mt_xml_structure
+from xml_repairs import (
+    base_forms,
+    quarantine_ambiguous_forms,
+    repair_mt_xml_structure,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PIPELINE_CONFIG = load_pipeline_config()
@@ -432,6 +436,9 @@ def run_qc_scripts(
     logs_dir.mkdir(parents=True, exist_ok=True)
     transform_sources = tag_transform_sources(corpus_dir)
     try:
+        form_quarantines, form_dispositions = quarantine_ambiguous_forms(
+            corpus_dir
+        )
         tier_completion = ensure_standard_tiers(corpus_dir)
         (
             translation_version_completion,
@@ -459,7 +466,7 @@ def run_qc_scripts(
         transform_rows = finalize_transform_inventory(
             corpus_dir,
             transform_sources,
-            removal_dispositions,
+            {**form_dispositions, **removal_dispositions},
         )
     except BaseException:
         remove_transform_tags(corpus_dir)
@@ -471,6 +478,7 @@ def run_qc_scripts(
     repair_inventory = write_repair_inventory(
         corpus_dir,
         [
+            *form_quarantines,
             *translation_version_repairs,
             *dialect_repairs,
             *structure_repairs,

@@ -33,6 +33,15 @@ RULE_LABELS = {
         "normalize translation language zh -> zho"
     ),
     "disambiguate_duplicate_id": "disambiguate duplicate XML ID",
+    "quarantine_duplicate_form_tier": (
+        "quarantine unit with duplicate FORM tiers"
+    ),
+    "quarantine_no_original_form": (
+        "quarantine unit with no identifiable original FORM"
+    ),
+    "quarantine_untyped_content": (
+        "quarantine unit with untyped content"
+    ),
     "remove_untyped_punctuation": "remove untyped punctuation",
     "remove_zero_width_characters": "remove zero-width characters",
     "trim_form_boundary_whitespace": "trim FORM boundary whitespace",
@@ -305,12 +314,12 @@ def print_qc_rule_summary(
     cleaned_counts = {
         rule: count
         for rule, count in repair_counts.items()
-        if not rule.startswith("remove_")
+        if not rule.startswith(("remove_", "quarantine_"))
     }
     removed_counts = {
         rule: count
         for rule, count in repair_counts.items()
-        if rule.startswith("remove_")
+        if rule.startswith(("remove_", "quarantine_"))
     }
     transform_inventory = dict(qc_result["transform_inventory"])
     removed_by_cleaner = int(

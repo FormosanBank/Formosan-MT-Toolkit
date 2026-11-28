@@ -16,6 +16,7 @@ from mt_standardization import (
     profile_sha256,
     standardize_text,
 )
+from xml_repairs import base_forms
 
 MT_PROFILE = load_profile(DEFAULT_PROFILE_PATH)
 MT_PROFILE_HASH = profile_sha256(DEFAULT_PROFILE_PATH)
@@ -66,8 +67,9 @@ def mt_records_for_xml(
         element_index = unit_index
         unit_index += 1
         xml_id = (element.get("id") or "").strip()
-        standard = element.find("FORM[@kindOf='standard']")
-        original = element.find("FORM[@kindOf='original']")
+        forms = {form.get("kindOf"): form for form in reversed(base_forms(element))}
+        standard = forms.get("standard")
+        original = forms.get("original")
         selected = standard if standard is not None else original
         source_standard = (
             "" if selected is None else "".join(selected.itertext()).strip()
