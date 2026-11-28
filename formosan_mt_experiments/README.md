@@ -268,6 +268,27 @@ python scripts/bootstrap_predictions.py \
   --metrics "$REPORT/metrics.json"
 ```
 
+## Retrieval Baseline
+
+Dictionary-style corpora contain many near-duplicate sentences, so retrieval
+can look like translation. `scripts/memory_baseline.py` returns the target of
+the most similar training pair for every evaluation sentence, restricted to the
+same Formosan language. Similarity is character 3/4/5-gram Jaccard over an
+inverted index, so a full test set runs on a laptop without a GPU. The output
+uses the columns `compare_predictions.py` reads.
+
+```bash
+python scripts/memory_baseline.py \
+  --input "$PROJECT_DATA/public_no_bible/big_corpus_en_in_domain_hard.csv" \
+  --target-lang english \
+  --direction f2en \
+  --output-csv "$REPORT/predictions_f2en_memory.csv" \
+  --output-json "$REPORT/metrics_f2en_memory.json"
+```
+
+Run it once per direction. The report gives chrF++ and the other text metrics
+per language plus the macro average over languages.
+
 ## Comparing Two Systems
 
 Overlapping confidence intervals do not show that two systems are tied, because
@@ -347,6 +368,7 @@ they know, and use at least two annotators per language when possible.
 | `milmmt_runtime.py` | MiLMMT prompts, causal loss, and generation. |
 | `train_directional.py` | Sampling, optimization, validation, and resume. |
 | `evaluate_directional.py` | Selected-checkpoint test evaluation. |
+| `memory_baseline.py` | Nearest-training-source retrieval baseline. |
 | `mt_metrics.py` | Sentence statistics, chrF++, BLEU, chrF2, TER, intervals, and paired tests. |
 | `compare_predictions.py` | Paired significance test between two systems. |
 | `human_eval.py` | Blind side-by-side sample export and preference scoring. |
