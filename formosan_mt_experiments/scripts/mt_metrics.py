@@ -19,6 +19,11 @@ METRIC_NAMES = ("chrF++", "BLEU", "chrF2", "TER")
 CONFIDENCE = 0.95
 # Bounds one block of bootstrap resample counts to about 32 MB.
 RESAMPLE_BLOCK_CELLS = 4_000_000
+# A source corpus needs this many test segments to weigh equally in the
+# source-balanced macro average.
+MIN_SOURCE_SEGMENTS = 30
+# The top source-length bin assigned by evaluate_directional.length_bin.
+TOP_LENGTH_BIN = "033_plus"
 
 
 def bleu_tokenizer_for(direction: str) -> str:
@@ -50,6 +55,21 @@ class SentenceStatistics:
     @property
     def signatures(self) -> dict[str, str]:
         return {name: str(metric.get_signature()) for name, metric in self._metrics.items()}
+
+    def subset(self, rows: np.ndarray | Sequence[int]) -> SentenceStatistics:
+        """Return statistics over selected sentences, reusing the same metric setup."""
+        if not len(rows):
+            raise ValueError("Cannot subset to zero sentences.")
+        return SentenceStatistics(
+            counts=self.counts[rows],
+            exact=self.exact[rows],
+            empty=self.empty[rows],
+            hypothesis_characters=self.hypothesis_characters[rows],
+            reference_characters=self.reference_characters[rows],
+            source_copy=None if self.source_copy is None else self.source_copy[rows],
+            _metrics=self._metrics,
+            _columns=self._columns,
+        )
 
     def scores_from_totals(self, totals: np.ndarray) -> dict[str, float]:
         """Score one row of summed counts."""
@@ -179,10 +199,17 @@ POOLED: View = ("metrics", "")
 MACRO: View = ("macro", "")
 
 
-def _with_macro(by_stratum: dict[str, dict], pooled: dict) -> dict[View, dict]:
+def _with_macro(
+    by_stratum: dict[str, dict],
+    pooled: dict,
+    macro_strata: Sequence[str] | None = None,
+) -> dict[View, dict]:
+    names = list(by_stratum) if macro_strata is None else list(macro_strata)
+    if not names:
+        raise ValueError("Macro average needs at least one stratum.")
     return {
         POOLED: pooled,
-        MACRO: {name: np.mean([scores[name] for scores in by_stratum.values()], axis=0) for name in METRIC_NAMES},
+        MACRO: {name: np.mean([by_stratum[stratum][name] for stratum in names], axis=0) for name in METRIC_NAMES},
         **{("by_stratum", stratum): scores for stratum, scores in by_stratum.items()},
     }
 
@@ -195,18 +222,36 @@ def _report(views: dict[View, object]) -> dict[str, object]:
     }
 
 
-def _observed_scores(statistics: SentenceStatistics, groups: dict[str, np.ndarray]) -> dict[View, dict]:
+def _observed_scores(
+    statistics: SentenceStatistics,
+    groups: dict[str, np.ndarray],
+    macro_strata: Sequence[str] | None = None,
+) -> dict[View, dict]:
     return _with_macro(
         {name: statistics.scores_from_totals(statistics.counts[rows].sum(axis=0)) for name, rows in groups.items()},
         statistics.scores_from_totals(statistics.counts.sum(axis=0)),
+        macro_strata,
     )
 
 
-def macro_average(statistics: SentenceStatistics, strata: Sequence[str]) -> dict[str, object]:
-    """Average each metric over strata so large languages do not dominate."""
+def eligible_strata(groups: dict[str, np.ndarray], min_stratum_size: int) -> list[str]:
+    """Return the strata large enough to weigh equally in a macro average."""
+    return [name for name, rows in groups.items() if len(rows) >= min_stratum_size]
+
+
+def macro_average(
+    statistics: SentenceStatistics,
+    strata: Sequence[str],
+    *,
+    min_stratum_size: int = 0,
+) -> dict[str, object]:
+    """Average each metric over strata so large groups do not dominate."""
     groups = stratum_rows(strata, len(statistics))
-    macro = _observed_scores(statistics, groups)[MACRO]
-    return {"groups": len(groups), **{name: float(macro[name]) for name in METRIC_NAMES}}
+    eligible = eligible_strata(groups, min_stratum_size)
+    if not eligible:
+        raise ValueError("No stratum reaches the minimum size.")
+    macro = _observed_scores(statistics, {name: groups[name] for name in eligible})[MACRO]
+    return {"groups": len(eligible), **{name: float(macro[name]) for name in METRIC_NAMES}}
 
 
 def _resampled_totals(
@@ -235,7 +280,11 @@ def _resampled_totals(
     return totals
 
 
-def _resampled_scores(statistics: SentenceStatistics, totals: dict[str, np.ndarray]) -> dict[View, dict]:
+def _resampled_scores(
+    statistics: SentenceStatistics,
+    totals: dict[str, np.ndarray],
+    macro_strata: Sequence[str] | None = None,
+) -> dict[View, dict]:
     def scored(values: np.ndarray) -> dict[str, np.ndarray]:
         rows = [statistics.scores_from_totals(row) for row in values]
         return {name: np.array([row[name] for row in rows]) for name in METRIC_NAMES}
@@ -243,6 +292,7 @@ def _resampled_scores(statistics: SentenceStatistics, totals: dict[str, np.ndarr
     return _with_macro(
         {name: scored(values) for name, values in totals.items()},
         scored(sum(totals.values())),
+        macro_strata,
     )
 
 
@@ -258,16 +308,25 @@ def bootstrap_confidence_intervals(
     strata: Sequence[str] | None = None,
     samples: int = 1000,
     seed: int = 42,
+    min_stratum_size: int = 0,
 ) -> dict[str, object]:
     """Return deterministic stratified bootstrap intervals.
 
     ``metrics`` covers the pooled corpus, ``macro`` the unweighted stratum
-    average, and ``by_stratum`` each stratum on its own.
+    average, and ``by_stratum`` each stratum on its own. ``min_stratum_size``
+    keeps smaller strata in the resampling but out of the macro average.
     """
     if samples <= 0:
         raise ValueError("Bootstrap samples must be positive")
     groups = stratum_rows(strata, len(statistics))
-    resampled = _resampled_scores(statistics, _resampled_totals(statistics.counts, groups, samples, seed))
+    macro_strata = eligible_strata(groups, min_stratum_size)
+    if not macro_strata:
+        raise ValueError("No stratum reaches the minimum size.")
+    resampled = _resampled_scores(
+        statistics,
+        _resampled_totals(statistics.counts, groups, samples, seed),
+        macro_strata,
+    )
     return {
         "samples": samples,
         "seed": seed,
@@ -285,6 +344,7 @@ def paired_bootstrap_comparison(
     strata: Sequence[str] | None = None,
     samples: int = 1000,
     seed: int = 42,
+    min_stratum_size: int = 0,
 ) -> dict[str, object]:
     """Test whether two systems differ on the same test sentences.
 
@@ -292,6 +352,8 @@ def paired_bootstrap_comparison(
     system minus baseline; lower TER is better. The two-sided p-value is the
     shifted paired bootstrap test: the share of resampled differences, centered
     on their mean, that are at least as large as the observed difference.
+    ``min_stratum_size`` keeps smaller strata in the resampling but out of the
+    macro average.
     """
     if samples <= 0:
         raise ValueError("Bootstrap samples must be positive")
@@ -300,12 +362,23 @@ def paired_bootstrap_comparison(
     if baseline.signatures != system.signatures:
         raise ValueError("Paired comparison needs identical metric configurations")
     groups = stratum_rows(strata, len(baseline))
+    macro_strata = eligible_strata(groups, min_stratum_size)
+    if not macro_strata:
+        raise ValueError("No stratum reaches the minimum size.")
     width = baseline.counts.shape[1]
     totals = _resampled_totals(np.hstack([baseline.counts, system.counts]), groups, samples, seed)
-    baseline_resampled = _resampled_scores(baseline, {name: values[:, :width] for name, values in totals.items()})
-    system_resampled = _resampled_scores(system, {name: values[:, width:] for name, values in totals.items()})
-    baseline_observed = _observed_scores(baseline, groups)
-    system_observed = _observed_scores(system, groups)
+    baseline_resampled = _resampled_scores(
+        baseline,
+        {name: values[:, :width] for name, values in totals.items()},
+        macro_strata,
+    )
+    system_resampled = _resampled_scores(
+        system,
+        {name: values[:, width:] for name, values in totals.items()},
+        macro_strata,
+    )
+    baseline_observed = _observed_scores(baseline, groups, macro_strata)
+    system_observed = _observed_scores(system, groups, macro_strata)
 
     def compared(view: View) -> dict[str, dict[str, float]]:
         output = {}
@@ -331,3 +404,89 @@ def paired_bootstrap_comparison(
         "sentences": len(baseline),
         **_report({view: compared(view) for view in system_observed}),
     }
+
+
+def macro_report(
+    statistics: SentenceStatistics,
+    strata: Sequence[str],
+    *,
+    min_stratum_size: int = 0,
+    samples: int = 1000,
+    seed: int = 42,
+) -> dict[str, object]:
+    """Return an unweighted stratum average with its bootstrap interval.
+
+    Strata below ``min_stratum_size`` do not enter the average.
+    """
+    groups = stratum_rows(strata, len(statistics))
+    if not eligible_strata(groups, min_stratum_size):
+        return {
+            "status": "skipped",
+            "groups": 0,
+            "min_segments": min_stratum_size,
+            "reason": "no stratum reaches the minimum size",
+        }
+    section: dict[str, object] = {
+        "status": "complete",
+        "min_segments": min_stratum_size,
+        **macro_average(statistics, strata, min_stratum_size=min_stratum_size),
+    }
+    if samples > 0:
+        intervals = bootstrap_confidence_intervals(
+            statistics,
+            strata=strata,
+            samples=samples,
+            seed=seed,
+            min_stratum_size=min_stratum_size,
+        )
+        section["bootstrap_95_ci"] = {
+            "status": "complete",
+            "samples": samples,
+            "seed": seed,
+            "confidence": CONFIDENCE,
+            "metrics": intervals["macro"],
+        }
+    else:
+        section["bootstrap_95_ci"] = {"status": "skipped", "samples": 0, "seed": seed}
+    return section
+
+
+def long_sentence_report(
+    statistics: SentenceStatistics,
+    length_bins: Sequence[str],
+    languages: Sequence[str],
+    *,
+    samples: int = 1000,
+    seed: int = 42,
+) -> dict[str, object]:
+    """Summarize the top source-length bin with a stratified bootstrap interval."""
+    if len(length_bins) != len(statistics) or len(languages) != len(statistics):
+        raise ValueError("Length bins and languages must match the scored sentences")
+    bins = np.asarray([str(value) for value in length_bins], dtype=object)
+    rows = np.flatnonzero(bins == TOP_LENGTH_BIN)
+    section: dict[str, object] = {"length_bin": TOP_LENGTH_BIN, "segments": int(len(rows))}
+    if not len(rows):
+        section["status"] = "empty"
+        section["bootstrap_95_ci"] = {"status": "skipped", "samples": 0, "seed": seed}
+        return section
+    selected = statistics.subset(rows)
+    section["status"] = "complete"
+    section.update(selected.score())
+    if samples > 0:
+        strata = np.asarray([str(value) for value in languages], dtype=object)[rows]
+        intervals = bootstrap_confidence_intervals(
+            selected,
+            strata=strata.tolist(),
+            samples=samples,
+            seed=seed,
+        )
+        section["bootstrap_95_ci"] = {
+            "status": "complete",
+            "samples": samples,
+            "seed": seed,
+            "confidence": CONFIDENCE,
+            "metrics": intervals["metrics"],
+        }
+    else:
+        section["bootstrap_95_ci"] = {"status": "skipped", "samples": 0, "seed": seed}
+    return section

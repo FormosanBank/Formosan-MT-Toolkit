@@ -4,8 +4,9 @@
 Both inputs are ``predictions.csv`` files written by ``evaluate_directional.py``
 for the same corpus and direction. The report gives each metric's difference,
 its confidence interval, and a paired bootstrap p-value for the pooled corpus,
-the macro average over languages, and every language. It also labels the size
-of each headline difference and warns about small test slices.
+the macro average over languages, the source-balanced macro average, the
+long-sentence slice, and every language. It also labels the size of each
+headline difference and warns about small test slices.
 """
 
 from __future__ import annotations
@@ -18,6 +19,9 @@ import pandas as pd
 from mt_common import write_json
 from mt_metrics import (
     METRIC_NAMES,
+    MIN_SOURCE_SEGMENTS,
+    TOP_LENGTH_BIN,
+    SentenceStatistics,
     bleu_tokenizer_for,
     paired_bootstrap_comparison,
     sentence_statistics,
@@ -32,7 +36,7 @@ NOISE_BELOW = 1.0
 LARGE_ABOVE = 3.0
 MIN_SEGMENTS = 500
 
-REQUIRED_COLUMNS = ["row_id", "lang_code", "direction", "ref", "hyp_default"]
+REQUIRED_COLUMNS = ["row_id", "lang_code", "direction", "ref", "hyp_default", "source_corpus", "length_bin"]
 
 
 def read_predictions(path: Path) -> pd.DataFrame:
@@ -69,7 +73,12 @@ def delta_label(delta: float, lower: float, upper: float) -> str:
 
 def add_delta_labels(report: dict, languages: list[str]) -> None:
     """Label every scope in place and list the slices too small to trust."""
-    for values in (report["metrics"], report["macro"], *report["by_stratum"].values()):
+    scopes = [report["metrics"], report["macro"], *report["by_stratum"].values()]
+    for key in ("macro_by_source_corpus", "long_sentences"):
+        scope = report.get(key)
+        if scope and HEADLINE_METRIC in scope:
+            scopes.append(scope)
+    for values in scopes:
         metric = values[HEADLINE_METRIC]
         metric["label"] = delta_label(metric["delta"], metric["delta_lower"], metric["delta_upper"])
     segments = Counter(languages)
@@ -96,9 +105,118 @@ def format_report(report: dict) -> str:
         "|---|" + "---|" * (len(METRIC_NAMES) + 1),
         row("All test rows", report["metrics"]),
         row("Macro average over languages", report["macro"]),
-        *(row(f"`{language}`", values) for language, values in report["by_stratum"].items()),
     ]
+    source_macro = report.get("macro_by_source_corpus")
+    if source_macro and HEADLINE_METRIC in source_macro:
+        lines.append(row(f"Macro average over source corpora ({source_macro['groups']} groups)", source_macro))
+    long_sentences = report.get("long_sentences")
+    if long_sentences and HEADLINE_METRIC in long_sentences:
+        label = f"Long sentences ({long_sentences['length_bin']}, n={long_sentences['segments']})"
+        lines.append(row(label, long_sentences))
+    lines.extend(row(f"`{language}`", values) for language, values in report["by_stratum"].items())
     return "\n".join(lines)
+
+
+def source_macro_comparison(
+    baseline_statistics: SentenceStatistics,
+    system_statistics: SentenceStatistics,
+    sources: list[str],
+    *,
+    samples: int,
+    seed: int,
+) -> dict[str, object]:
+    """Pair the systems with each source corpus weighted equally."""
+    groups = [name for name, count in Counter(sources).items() if count >= MIN_SOURCE_SEGMENTS]
+    if not groups:
+        return {"status": "skipped", "groups": 0, "min_segments": MIN_SOURCE_SEGMENTS}
+    comparison = paired_bootstrap_comparison(
+        baseline_statistics,
+        system_statistics,
+        strata=sources,
+        samples=samples,
+        seed=seed,
+        min_stratum_size=MIN_SOURCE_SEGMENTS,
+    )
+    return {
+        "status": "complete",
+        "groups": len(groups),
+        "min_segments": MIN_SOURCE_SEGMENTS,
+        **comparison["macro"],
+    }
+
+
+def long_sentence_comparison(
+    baseline_statistics: SentenceStatistics,
+    system_statistics: SentenceStatistics,
+    baseline: pd.DataFrame,
+    *,
+    samples: int,
+    seed: int,
+) -> dict[str, object]:
+    """Pair the systems on the top source-length bin alone."""
+    rows = [index for index, value in enumerate(baseline["length_bin"].tolist()) if value == TOP_LENGTH_BIN]
+    if not rows:
+        return {"status": "empty", "length_bin": TOP_LENGTH_BIN, "segments": 0}
+    languages = [baseline["lang_code"].tolist()[index] for index in rows]
+    comparison = paired_bootstrap_comparison(
+        baseline_statistics.subset(rows),
+        system_statistics.subset(rows),
+        strata=languages,
+        samples=samples,
+        seed=seed,
+    )
+    return {
+        "status": "complete",
+        "length_bin": TOP_LENGTH_BIN,
+        "segments": len(rows),
+        **comparison["metrics"],
+    }
+
+
+def compare_systems(
+    baseline: pd.DataFrame,
+    system: pd.DataFrame,
+    *,
+    lowercase: bool,
+    samples: int,
+    seed: int,
+) -> dict[str, object]:
+    """Return paired deltas for every scope of the comparison report."""
+    direction = str(baseline["direction"].iloc[0])
+    references = baseline["ref"].tolist()
+    scoring = {"lowercase": lowercase, "bleu_tokenize": bleu_tokenizer_for(direction)}
+    baseline_statistics = sentence_statistics(baseline["hyp_default"].tolist(), references, **scoring)
+    system_statistics = sentence_statistics(system["hyp_default"].tolist(), references, **scoring)
+    languages = baseline["lang_code"].tolist()
+    report: dict[str, object] = {
+        "schema_version": 2,
+        "complete": True,
+        "direction": direction,
+        "stratification": "language",
+        **paired_bootstrap_comparison(
+            baseline_statistics,
+            system_statistics,
+            strata=languages,
+            samples=samples,
+            seed=seed,
+        ),
+    }
+    report["macro_by_source_corpus"] = source_macro_comparison(
+        baseline_statistics,
+        system_statistics,
+        baseline["source_corpus"].tolist(),
+        samples=samples,
+        seed=seed,
+    )
+    report["long_sentences"] = long_sentence_comparison(
+        baseline_statistics,
+        system_statistics,
+        baseline,
+        samples=samples,
+        seed=seed,
+    )
+    add_delta_labels(report, languages)
+    return report
 
 
 def parse_args() -> argparse.Namespace:
@@ -118,25 +236,17 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     baseline, system = paired_predictions(args.baseline, args.system)
-    direction = str(baseline["direction"].iloc[0])
-    references = baseline["ref"].tolist()
-    scoring = {"lowercase": args.lowercase_bleu, "bleu_tokenize": bleu_tokenizer_for(direction)}
     report = {
-        "schema_version": 1,
-        "complete": True,
         "baseline": str(args.baseline),
         "system": str(args.system),
-        "direction": direction,
-        "stratification": "language",
-        **paired_bootstrap_comparison(
-            sentence_statistics(baseline["hyp_default"].tolist(), references, **scoring),
-            sentence_statistics(system["hyp_default"].tolist(), references, **scoring),
-            strata=baseline["lang_code"].tolist(),
+        **compare_systems(
+            baseline,
+            system,
+            lowercase=args.lowercase_bleu,
             samples=args.samples,
             seed=args.seed,
         ),
     }
-    add_delta_labels(report, baseline["lang_code"].tolist())
     print(f"Delta is system minus baseline over {report['sentences']:,} sentences. Lower TER is better.")
     print(format_report(report))
     print("* p < 0.05, paired bootstrap")
