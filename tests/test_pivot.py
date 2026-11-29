@@ -387,6 +387,9 @@ class PivotContractTests(unittest.TestCase):
                 root / "pivot_rejections_zh2en.csv"
             ).write_text("reason\nfixture\n", encoding="utf-8")
 
+            for target in ("en", "zh"):
+                for tier in ("in_domain_hard", "heldout_source"):
+                    (root / f"big_corpus_{target}_{tier}.csv").write_text("header\n", encoding="utf-8")
             self.assertEqual(discover_inputs(root, set()), [pivot])
 
             unexpected = root / "unexpected.csv"
