@@ -51,11 +51,25 @@ def load_json(path: Path) -> dict:
     return payload
 
 
+def load_optional_json(path: Path) -> dict | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if payload.get("complete") is True else None
+
+
 def load_build(root: Path) -> dict:
     """Read the build manifest and both hard-split reports."""
+    manifest = load_json(root / "mt_build_manifest.json")
+    final_dir = Path(
+        manifest.get("outputs", {}).get("final_corpus_dir")
+        or root / "pivot_corpora_final"
+    )
     return {
         "root": root,
-        "manifest": load_json(root / "mt_build_manifest.json"),
+        "manifest": manifest,
+        "monolingual": load_optional_json(final_dir / "monolingual_export.json"),
         "reports": {
             short: load_json(
                 root / "formosan_mt_experiments" / "data" / f"splits_{short}_v1" / "report_in_domain_hard.json"
@@ -69,6 +83,18 @@ def language_rows(report: dict) -> dict[str, dict[str, int]]:
     return {
         language: {key: int(values.get(key, 0)) for _, key in LANGUAGE_COLUMNS}
         for language, values in sorted(report["languages"].items())
+    }
+
+
+def monolingual_rows(report: dict) -> dict[str, dict[str, int]]:
+    return {
+        str(code): {
+            "initial_rows": int(values.get("initial_rows", 0)),
+            "output_rows": int(values.get("output_rows", 0)),
+            "duplicate_rows": int(values.get("duplicate_rows", 0)),
+            "eval_overlap_rows": int(values.get("eval_overlap_rows", 0)),
+        }
+        for code, values in sorted(report.get("languages", {}).items())
     }
 
 
@@ -167,6 +193,23 @@ def summarize(build: dict, baseline: dict | None, *, sources: bool) -> str:
                     None if old_report is None else source_rows(old_report),
                 )
             )
+    if build.get("monolingual"):
+        columns = (
+            ("Input sentences", "initial_rows"),
+            ("Exported", "output_rows"),
+            ("Duplicates", "duplicate_rows"),
+            ("Removed as val/test overlap", "eval_overlap_rows"),
+        )
+        current = monolingual_rows(build["monolingual"])
+        previous = (
+            monolingual_rows(baseline["monolingual"])
+            if baseline is not None and baseline.get("monolingual")
+            else None
+        )
+        sections.append(
+            "## Monolingual Formosan sentences\n\n"
+            + table("Language", columns, current, previous)
+        )
     return "\n\n".join(sections)
 
 

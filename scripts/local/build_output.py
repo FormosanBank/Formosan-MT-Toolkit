@@ -327,6 +327,26 @@ def format_pivot_summary(manifest_path: Path) -> str:
     return "Pivot: " + " | ".join(parts)
 
 
+def format_monolingual_summary(corpus_dir: Path) -> str:
+    payload = _load(corpus_dir / "monolingual_export.json")
+    languages = payload.get("languages", {})
+    if not languages:
+        return "Monolingual export: none"
+    counts = sorted(
+        (
+            str(code),
+            int(values.get("output_rows", 0)),
+            int(values.get("eval_overlap_rows", 0)),
+        )
+        for code, values in languages.items()
+    )
+    parts = [
+        f"{code}={_count(rows)} (eval overlap removed={_count(overlap)})"
+        for code, rows, overlap in counts
+    ]
+    return f"Monolingual export: {_count(payload.get('rows'))} rows ({', '.join(parts)})"
+
+
 def format_split_summary(split_dir: Path, target: str) -> str:
     report = _load(split_dir / "report_in_domain_hard.json")
     validation = _load(split_dir / "validation_in_domain_hard.json")

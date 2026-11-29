@@ -11,6 +11,7 @@ from pathlib import Path
 
 from build_context import (
     EXACT_BIBLE_REPOS,
+    MONOLINGUAL_DIR,
     PROJECT_ROOT,
     BuildPaths,
     pivot_read_cache_dirs,
@@ -166,6 +167,8 @@ def build_artifact_manifest(
         "big_corpus_zh_in_domain_hard": final_corpus_dir
         / "big_corpus_zh_in_domain_hard.csv",
     }
+    for path in sorted((final_corpus_dir / MONOLINGUAL_DIR).glob("*.csv")):
+        artifact_paths[path.name] = path
     for split_dir in (
         paths.split_root / "splits_en_v1",
         paths.split_root / "splits_zh_v1",
@@ -234,6 +237,10 @@ def package_training_provenance(paths: BuildPaths, final_corpus_dir: Path) -> Pa
             source = prepared_dir / source_name
             if source.is_file():
                 sources[f"{prefix}_{language}.json"] = source
+
+    monolingual_manifest = final_corpus_dir / "monolingual_export.json"
+    if monolingual_manifest.is_file():
+        sources["monolingual_export.json"] = monolingual_manifest
 
     pivot_manifest = paths.processed_dir / "pivot" / "pivot_manifest.json"
     if pivot_manifest.is_file():
@@ -334,6 +341,10 @@ def write_manifest(
     }
     if args.with_pivot:
         stage_paths["pivot"] = paths.processed_dir / "pivot" / "pivot_manifest.json"
+    if not args.skip_hard_splits and any(paths.raw_dir.glob("monolingual_*.csv")):
+        stage_paths["monolingual_export"] = (
+            final_corpus_dir / "monolingual_export.json"
+        )
     stage_manifests: dict[str, dict[str, object]] = {}
     missing_stages: list[str] = []
     if not args.dry_run:

@@ -38,6 +38,8 @@ UNIT_TAGS = {
 }
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
+MONOLINGUAL_TARGET_CODES = set().union(*TARGET_MAP.values())
+
 OUTPUT_COLUMNS = [
     "row_id",
     "source_record_id",
@@ -85,6 +87,16 @@ OUTPUT_COLUMNS = [
     "translation_kind",
     "translation_version",
     "contains_unclear",
+]
+MONOLINGUAL_EXCLUDED_COLUMNS = {
+    "target_text",
+    "target_lang",
+    "translation_index",
+    "translation_kind",
+    "translation_version",
+}
+MONOLINGUAL_COLUMNS = [
+    column for column in OUTPUT_COLUMNS if column not in MONOLINGUAL_EXCLUDED_COLUMNS
 ]
 
 
@@ -207,6 +219,7 @@ def extract_file_targets(
     qc_records: dict[tuple[str, str, int, str], dict[str, str]] | None = None,
     mt_records: dict[tuple[str, str, int, str], dict[str, object]] | None = None,
     qc_revision: str = "",
+    monolingual_rows: list[dict[str, object]] | None = None,
 ) -> tuple[dict[str, list[ExtractedPair]], dict[str, Counter[str]]]:
     stats = {target: Counter() for target in targets}
     tree = ET.parse(xml_path)
@@ -363,6 +376,83 @@ def extract_file_targets(
                 )
                 target_indices[target] += 1
                 stats[target]["pairs"] += 1
+
+        if monolingual_rows is not None and element.tag == "S":
+            has_translation = any(
+                xml_lang(translation) in MONOLINGUAL_TARGET_CODES
+                and mixed_text(translation)
+                for translation in element.findall("TRANSL")
+            )
+            if not has_translation:
+                monolingual_rows.append(
+                    {
+                        "row_id": content_row_id(
+                            provenance["repository"],
+                            provenance["source_path"],
+                            element.tag,
+                            element_index,
+                            source_xml_id,
+                            "monolingual",
+                        ),
+                        "source_record_id": content_row_id(
+                            provenance["repository"],
+                            provenance["source_path"],
+                            element.tag,
+                            element_index,
+                            source_xml_id,
+                        ),
+                        "content_sha256": sha256_bytes(
+                            "\u241f".join(
+                                [
+                                    source_language,
+                                    standard_text,
+                                    row_type_for_tag(element.tag),
+                                    unit_context,
+                                ]
+                            ).encode("utf-8")
+                        ),
+                        "lang_code": source_language,
+                        "formosan_sentence": standard_text,
+                        "source": source_path,
+                        "repository": provenance["repository"],
+                        "repository_commit": provenance["repository_commit"],
+                        "xml_path": provenance["source_path"],
+                        "corpus_id": corpus_id,
+                        "xml_id": source_xml_id,
+                        "qc_final_xml_id": final_xml_id,
+                        "xml_element_index": element_index,
+                        "kindOf": "standard",
+                        "standard_namespace": "formosan-mt",
+                        "standard_origin": str(mt_record.get("standard_origin") or "missing"),
+                        "original_before_qc_sha256": qc_record["original_before_qc_sha256"],
+                        "standard_before_qc_sha256": qc_record["standard_before_qc_sha256"],
+                        "standard_after_qc_sha256": qc_record["standard_after_qc_sha256"],
+                        "qc_transform_id": qc_record["transform_id"],
+                        "qc_revision": qc_revision,
+                        "dialect": dialect,
+                        "row_type": row_type_for_tag(element.tag),
+                        "xml_unit_context": unit_context,
+                        "formosan_original": original_text,
+                        "formosan_standard": source_standard,
+                        "formosan_original_raw": original_text,
+                        "formosan_source_standard": source_standard,
+                        "formosan_mt_standard": standard_text,
+                        "source_standard_sha256": str(mt_record.get("source_standard_sha256") or ""),
+                        "mt_standard_sha256": str(mt_record.get("mt_standard_sha256") or ""),
+                        "mt_normalization_status": mt_status,
+                        "mt_normalization_confidence": str(mt_record.get("mt_normalization_confidence") or ""),
+                        "mt_eval_eligible": bool(mt_record.get("mt_eval_eligible")),
+                        "mt_normalization_reason": str(mt_record.get("mt_normalization_reason") or ""),
+                        "mt_transformations": str(mt_record.get("mt_transformations") or "[]"),
+                        "mt_unresolved_markers": str(mt_record.get("mt_unresolved_markers") or ""),
+                        "speaker_label": str(mt_record.get("speaker_label") or ""),
+                        "mt_standard_profile": str(mt_record.get("mt_standard_profile") or ""),
+                        "mt_standard_profile_sha256": str(mt_record.get("mt_standard_profile_sha256") or ""),
+                        "contains_unclear": contains_unclear,
+                    }
+                )
+                for target_stats in stats.values():
+                    target_stats["monolingual_sentences"] += 1
     return pairs, stats
 
 
@@ -376,6 +466,7 @@ def extract_file(
     qc_records: dict[tuple[str, str, int, str], dict[str, str]] | None = None,
     mt_records: dict[tuple[str, str, int, str], dict[str, object]] | None = None,
     qc_revision: str = "",
+    monolingual_rows: list[dict[str, object]] | None = None,
 ) -> tuple[list[ExtractedPair], Counter[str]]:
     pairs, stats = extract_file_targets(
         xml_path,
@@ -386,6 +477,7 @@ def extract_file(
         qc_records=qc_records,
         mt_records=mt_records,
         qc_revision=qc_revision,
+        monolingual_rows=monolingual_rows,
     )
     return pairs["target"], stats["target"]
 
@@ -409,6 +501,14 @@ def parse_args() -> argparse.Namespace:
         "--units",
         default="sentences,words",
         help="Comma-separated XML units: sentences, words, morphemes.",
+    )
+    parser.add_argument(
+        "--monolingual-out",
+        type=Path,
+        help=(
+            "Write standard-tier Formosan sentences with no Chinese or English "
+            "translation. The file is unfiltered until a post-split export."
+        ),
     )
     args = parser.parse_args()
     if bool(args.target) == bool(args.output):
@@ -458,8 +558,18 @@ def main() -> None:
     file_reports = {target: [] for target in outputs}
     errors: list[str] = []
     temporary_outputs = {target: output.with_name(f".{output.name}.extracting") for target, output in outputs.items()}
+    monolingual_output = args.monolingual_out.expanduser() if args.monolingual_out else None
+    temporary_monolingual = (
+        monolingual_output.with_name(f".{monolingual_output.name}.extracting")
+        if monolingual_output
+        else None
+    )
     handles = {}
     writers = {}
+    monolingual_handle = None
+    monolingual_writer = None
+    monolingual_counts: Counter[str] = Counter()
+    monolingual_files: list[dict[str, object]] = []
     row_counts = Counter()
     source_languages: dict[str, str] = {}
     committed = False
@@ -471,9 +581,19 @@ def main() -> None:
             handle = temporary.open("w", newline="", encoding="utf-8")
             handles[target] = handle
             output_columns = [column.replace("target_text", target) for column in OUTPUT_COLUMNS]
-            writer = csv.DictWriter(handle, fieldnames=output_columns)
+            writer = csv.DictWriter(handle, fieldnames=output_columns, restval="")
             writer.writeheader()
             writers[target] = writer
+        if monolingual_output is not None and temporary_monolingual is not None:
+            monolingual_output.parent.mkdir(parents=True, exist_ok=True)
+            temporary_monolingual.unlink(missing_ok=True)
+            monolingual_handle = temporary_monolingual.open("w", newline="", encoding="utf-8")
+            monolingual_writer = csv.DictWriter(
+                monolingual_handle,
+                fieldnames=MONOLINGUAL_COLUMNS,
+                restval="",
+            )
+            monolingual_writer.writeheader()
 
         for xml_path in tqdm(xml_files, desc="Extract XML", unit="file"):
             relative = str(xml_path.relative_to(xml_dir))
@@ -481,6 +601,7 @@ def main() -> None:
             if provenance is None:
                 errors.append(f"{relative}: no kept record in fetch inventory")
                 continue
+            file_monolingual: list[dict[str, object]] = []
             try:
                 pairs, stats = extract_file_targets(
                     xml_path,
@@ -491,11 +612,23 @@ def main() -> None:
                     qc_records=qc_inventory,
                     mt_records=mt_inventory,
                     qc_revision=qc_revision,
+                    monolingual_rows=file_monolingual if monolingual_writer else None,
                 )
             except (ET.ParseError, ValueError) as exc:
                 errors.append(f"{relative}: {exc}")
                 continue
             post_qc_hash = sha256_file(xml_path)
+            if monolingual_writer is not None:
+                for row in file_monolingual:
+                    monolingual_writer.writerow(row)
+                    monolingual_counts[str(row["lang_code"])] += 1
+                monolingual_files.append(
+                    {
+                        "path": relative,
+                        "post_qc_sha256": post_qc_hash,
+                        "monolingual_sentences": len(file_monolingual),
+                    }
+                )
             for target in outputs:
                 for pair in pairs[target]:
                     row = pair.to_csv_row()
@@ -518,6 +651,9 @@ def main() -> None:
         for handle in handles.values():
             handle.close()
         handles.clear()
+        if monolingual_handle is not None:
+            monolingual_handle.close()
+            monolingual_handle = None
 
         if errors:
             preview = "\n".join(f"  - {error}" for error in errors[:25])
@@ -528,13 +664,19 @@ def main() -> None:
             raise SystemExit(f"No translation pairs found for {', '.join(empty_targets)} under {xml_dir}")
         for target, output in outputs.items():
             os.replace(temporary_outputs[target], output)
+        if monolingual_output is not None and temporary_monolingual is not None:
+            os.replace(temporary_monolingual, monolingual_output)
         committed = True
     finally:
         for handle in handles.values():
             handle.close()
+        if monolingual_handle is not None:
+            monolingual_handle.close()
         if not committed:
             for temporary in temporary_outputs.values():
                 temporary.unlink(missing_ok=True)
+            if temporary_monolingual is not None:
+                temporary_monolingual.unlink(missing_ok=True)
 
     shared_report = {
         "schema_version": 3,
@@ -566,6 +708,20 @@ def main() -> None:
         atomic_write_json(report_path, report)
         print(f"Wrote {row_counts[target]:,} MT-standard pairs -> {output}")
         print(f"Extraction report: {report_path}")
+    if monolingual_output is not None:
+        report = {
+            **shared_report,
+            "output": str(monolingual_output),
+            "source_languages": dict(sorted(monolingual_counts.items())),
+            "rows": sum(monolingual_counts.values()),
+            "counts": {"monolingual_sentences": sum(monolingual_counts.values())},
+            "file_inventory_sha256": stable_json_hash(monolingual_files),
+            "eval_exclusion_applied": False,
+        }
+        report_path = monolingual_output.with_suffix(".extraction.json")
+        atomic_write_json(report_path, report)
+        print(f"Wrote {report['rows']:,} unfiltered monolingual sentences -> {monolingual_output}")
+        print(f"Monolingual extraction report: {report_path}")
 
 
 if __name__ == "__main__":
