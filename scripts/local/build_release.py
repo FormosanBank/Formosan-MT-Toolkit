@@ -31,6 +31,9 @@ from pipeline_common import (
 from stage_cache import cached_sha256
 
 PIPELINE_CONFIG = load_pipeline_config()
+# Raw monolingual rows can hold a whole article, which is longer than the csv
+# module's default limit of 131,072 characters per field.
+csv.field_size_limit(sys.maxsize)
 
 
 def count_csv_rows(path: Path) -> int:

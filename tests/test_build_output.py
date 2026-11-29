@@ -15,6 +15,7 @@ from build_output import (
     format_rule_summary,
     run_logged,
 )
+from build_release import count_csv_rows
 from summarize_build import load_build, summarize, summarize_overlap
 
 
@@ -139,6 +140,15 @@ class SummaryFormattingTests(unittest.TestCase):
                 rules,
             )
             self.assertIn("QC findings: SOFT=4 across 1 rules", rules)
+
+
+class RowCountTests(unittest.TestCase):
+    def test_rows_longer_than_the_default_csv_limit_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "monolingual_ami.csv"
+            with path.open("w", encoding="utf-8", newline="") as handle:
+                csv.writer(handle).writerows([["formosan_sentence"], ["short"], ["word, " * 30_000]])
+            self.assertEqual(count_csv_rows(path), 2)
 
 
 class BuildSummaryTests(unittest.TestCase):
