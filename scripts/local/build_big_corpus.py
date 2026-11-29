@@ -27,6 +27,8 @@ from pipeline_common import (
     write_csv_atomic,
 )
 
+# Builds without pivoting write their splits into the aggregation input folder.
+SPLIT_OUTPUT_RE = re.compile(r"big_corpus_(?:en|zh)_(?:in_domain_hard|heldout_source)\.csv")
 PIVOT_QUARANTINE_RE = re.compile(
     r"^pivot_rejections_(?:en2zh|zh2en)\.csv$"
 )
@@ -328,6 +330,7 @@ def discover_inputs(directory: Path, output_names: set[str]) -> list[Path]:
         if path.name not in output_names
         and path.name != "summary_stats.csv"
         and not PIVOT_QUARANTINE_RE.fullmatch(path.name)
+        and not SPLIT_OUTPUT_RE.fullmatch(path.name)
     ]
     if not files:
         raise SystemExit(f"No input corpus CSVs found in {directory}")
