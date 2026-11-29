@@ -105,8 +105,9 @@ Production builds fail unless all of these conditions hold:
 - existing nonempty `kindOf="standard"` tiers are preserved;
 - model text comes from the separate, versioned `formosan-mt` namespace;
 - FORM variants (`ver="alt"` or the older `kindOf="alternate"`) are never used
-  as model text. The base standard FORM is used, or the base original FORM when
-  there is no standard;
+  as base model text. The base standard FORM is used, or the base original FORM
+  when there is no standard. With `--include-form-variants`, variants of the
+  selected tier become train-only augmentation rows after the human split;
 - a unit with no identifiable source FORM, duplicate FORM tiers, or stray
   untyped text is quarantined and logged instead of stopping the build;
 - malformed, missing, rejected, quarantined, and deduplicated rows are logged;

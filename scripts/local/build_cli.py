@@ -119,6 +119,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--units", default="sentences,words")
     parser.add_argument(
+        "--include-form-variants",
+        action="store_true",
+        help=(
+            "Emit train-only augmentation rows for ver=alt FORM variants. "
+            "Off by default; the flag is recorded in the build manifest."
+        ),
+    )
+    parser.add_argument(
         "--language-workers",
         type=int,
         default=3,

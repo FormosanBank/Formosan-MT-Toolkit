@@ -135,9 +135,12 @@ type, target metadata, and transform hashes.
 
 English and Chinese outputs are collected in one XML traversal. Each target
 still receives its own ordered CSV, counters, file inventory, and extraction
-manifest. The same traversal records standard-tier sentences with no Chinese or
-English translation into an unfiltered `monolingual_<lang>` CSV with pair
-provenance. After the hard split, `export_monolingual.py` applies the
+manifest. With `--include-form-variants`, the traversal also emits one extra
+pair per `ver=alt` FORM variant of the selected standard or original tier. Each
+variant row records the base row in `variant_of`, carries the same translation,
+and is marked evaluation-ineligible. The same traversal records standard-tier
+sentences with no Chinese or English translation into an unfiltered
+`monolingual_<lang>` CSV with pair provenance. After the hard split, `export_monolingual.py` applies the
 Formosan-side quality rules, deduplicates the text, removes any sentence whose
 normalized text appears in validation or test, and writes the release file and
 per-language counts. Sentence-internal `<W>` elements are interlinear annotations rather
@@ -225,6 +228,8 @@ pairwise split labels and builds the model-facing split. It:
 5. draws evaluation rows as a seeded uniform sample of the eligible sentences
    in each language and source corpus, so validation, test, and the eligible
    sentences left in training share one length and content distribution;
+   FORM variant rows follow their base row: they stay in training only when the
+   base row is in training, and are excluded otherwise;
 6. keeps exact and one-edit variants together, then removes held-out candidates
    at or above 0.95 character 3/4/5-gram Jaccard
    conflicts, blocks their full current similarity neighborhood, then refills

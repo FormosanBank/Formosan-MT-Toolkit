@@ -20,6 +20,8 @@ from mt_common import (
     split_counts_by_language,
     target_col_for,
     target_tag_for,
+    train_only_rows,
+    variant_row_mask,
     write_columnar_cache,
     write_json,
 )
@@ -57,7 +59,7 @@ HELDOUT_TIER = HELDOUT_DEFAULTS["tier"]
 SUPPORTED_TIERS = {TIER, HELDOUT_TIER}
 
 SPLIT_REQUIRED_COLUMNS = ("row_id", "row_type")
-SPLIT_OPTIONAL_COLUMNS = ("pivot_origin", "quality_flags")
+SPLIT_OPTIONAL_COLUMNS = ("pivot_origin", "variant_of", "quality_flags")
 SPLIT_CONTRACT_ONLY_COLUMNS = (
     "dialect",
     "kindOf",
@@ -129,12 +131,7 @@ def deduplicate_input(
         + "\u241f"
         + work["_pair_key"].astype(str)
     )
-    work["_human_priority"] = (
-        work.get("pivot_origin", pd.Series("original", index=work.index))
-        .astype(str)
-        .eq("synthetic")
-        .astype(int)
-    )
+    work["_human_priority"] = train_only_rows(work).astype(int)
     row_priority = {"sentence": 0, "lexeme": 1, "morpheme": 2, "unknown": 3}
     work["_row_priority"] = work["row_type"].map(row_priority).fillna(4)
     work["_input_order"] = range(len(work))
@@ -164,11 +161,7 @@ def evaluation_masks(
     min_punctuated_combined_tokens: int,
     max_eval_units_per_side: int,
 ) -> tuple[pd.Series, pd.Series, pd.Series]:
-    synthetic = (
-        frame.get("pivot_origin", pd.Series("original", index=frame.index))
-        .astype(str)
-        .eq("synthetic")
-    )
+    train_only = train_only_rows(frame)
     candidate = evaluation_candidate_mask(
         frame,
         min_formosan_tokens=min_formosan_tokens,
@@ -177,8 +170,53 @@ def evaluation_masks(
         min_punctuated_combined_tokens=min_punctuated_combined_tokens,
         max_eval_units_per_side=max_eval_units_per_side,
     )
-    human_candidate = candidate & ~synthetic
-    return synthetic, human_candidate, candidate
+    human_candidate = candidate & ~train_only
+    return train_only, human_candidate, candidate
+
+
+def assign_variant_splits(
+    frame: pd.DataFrame,
+    split: pd.Series,
+    *,
+    ngram_threshold: float,
+    ngram_indexes: SplitNgramIndexes,
+) -> tuple[pd.Series, set[int], set[int]]:
+    """Keep FORM variants in training only when their base row is in training.
+
+    A variant that belongs to a validation or test base row is excluded instead
+    of being moved, so the base group cannot leak into training. Variants that
+    are near-duplicates of any evaluation row are excluded for the same reason.
+    """
+    variant_mask = variant_row_mask(frame)
+    if not variant_mask.any():
+        return split, set(), set()
+    row_split = pd.Series(split.to_numpy(), index=frame["row_id"].astype(str))
+    base_split = pd.Series("", index=frame.index, dtype="object")
+    variant_indexes = frame.index[variant_mask]
+    base_split.loc[variant_indexes] = (
+        frame.loc[variant_indexes, "variant_of"]
+        .astype(str)
+        .str.strip()
+        .map(row_split)
+    )
+    base_excluded = {
+        int(index)
+        for index in frame.index[
+            variant_mask & split.eq("train") & ~base_split.eq("train")
+        ]
+    }
+    split.loc[list(base_excluded)] = "excluded"
+    evaluation = frame[split.isin({"validate", "test"})]
+    remaining = split.index[split.eq("train") & variant_mask]
+    conflicts = near_candidate_conflicts(
+        evaluation,
+        frame.loc[remaining],
+        ngram_threshold=ngram_threshold,
+        target_by_language=True,
+        ngram_indexes=ngram_indexes,
+    )
+    split.loc[list(conflicts)] = "excluded"
+    return split, base_excluded, conflicts
 
 
 def build_hard_split(
@@ -244,6 +282,7 @@ def build_hard_split(
         frame["lang_code"].astype(str) + PAIR_SEP + frame["_pair_key"].astype(str),
         seed,
     )
+    variant_mask = variant_row_mask(frame)
     group_ids = leakage_group_ids(frame)
     ngram_indexes = SplitNgramIndexes(
         formosan=NgramSimilarityIndex(
@@ -259,7 +298,7 @@ def build_hard_split(
             threshold=ngram_threshold,
         ),
     )
-    synthetic, human_candidate, _ = (
+    train_only, human_candidate, _ = (
         evaluation_masks(
             frame,
             min_formosan_tokens=min_formosan_tokens,
@@ -286,8 +325,11 @@ def build_hard_split(
     for language, language_frame in frame.groupby("lang_code", sort=True):
         index = language_frame.index
         eligible_total = int(candidate_mask.loc[index].sum())
-        synthetic_rows = int(synthetic.loc[index].sum())
-        human_rows = len(language_frame) - synthetic_rows
+        train_only_rows_language = int(train_only.loc[index].sum())
+        variant_rows_language = int(
+            variant_row_mask(language_frame).sum()
+        )
+        human_rows = len(language_frame) - train_only_rows_language
         test_target, validate_target = targets[str(language)]
         language_reports[str(language)] = {
             "rows_total": len(language_frame),
@@ -298,7 +340,17 @@ def build_hard_split(
                 human_candidate.loc[index].sum()
             ),
             "eligible_synthetic_sentence_rows": 0,
-            "synthetic_rows": synthetic_rows,
+            "synthetic_rows": int(
+                language_frame.get(
+                    "pivot_origin",
+                    pd.Series("original", index=language_frame.index),
+                )
+                .astype(str)
+                .eq("synthetic")
+                .sum()
+            ),
+            "variant_rows": variant_rows_language,
+            "train_only_rows": train_only_rows_language,
             "lexical_rows": int(
                 language_frame["row_type"].isin({"lexeme", "morpheme"}).sum()
             ),
@@ -317,7 +369,7 @@ def build_hard_split(
     )
     registry_groups = set(assignments)
     ngram_train_blocked_indexes = near_candidate_conflicts(
-        frame[~candidate_mask],
+        frame[~candidate_mask & ~variant_mask],
         frame[candidate_mask],
         ngram_threshold=ngram_threshold,
         target_by_language=True,
@@ -396,9 +448,11 @@ def build_hard_split(
             effective_candidate_mask,
             assignments,
         )
+        blocking_split = split.copy()
+        blocking_split.loc[variant_mask] = "excluded"
         train_eval_iteration = block_evaluation_conflicts_with_training(
             frame,
-            split,
+            blocking_split,
             group_ids,
             effective_candidate_mask,
             assignments,
@@ -422,7 +476,14 @@ def build_hard_split(
         effective_candidate_mask,
         assignments,
     )
-    heldout_group_non_eval = split.eq("excluded")
+    split, variant_base_excluded, variant_near_excluded = assign_variant_splits(
+        frame,
+        split,
+        ngram_threshold=ngram_threshold,
+        ngram_indexes=ngram_indexes,
+    )
+    variant_excluded_mask = split.eq("excluded") & variant_row_mask(frame)
+    heldout_group_non_eval = split.eq("excluded") & ~variant_excluded_mask
     frame["split"] = split
     frame["eval_tier"] = TIER
     frame["source_corpus"] = frame["_source_corpus"]
@@ -433,11 +494,20 @@ def build_hard_split(
 
     exclusion_reason = pd.Series("", index=frame.index, dtype="object")
     exclusion_reason.loc[
+        variant_excluded_mask
+    ] = "variant_not_in_training"
+    exclusion_reason.loc[
         heldout_group_non_eval
     ] = "heldout_group_non_evaluation_row"
     exclusion_reason.loc[
         list(validate_test_blocked_indexes)
     ] = "near_duplicate_between_test_and_validation"
+    exclusion_reason.loc[
+        list(variant_base_excluded)
+    ] = "variant_base_row_not_in_training"
+    exclusion_reason.loc[
+        list(variant_near_excluded)
+    ] = "variant_near_duplicate_of_evaluation"
     excluded = frame[split.eq("excluded")].copy()
     excluded["exclusion_reason"] = exclusion_reason.loc[
         excluded.index
@@ -487,6 +557,7 @@ def build_hard_split(
             source_targets=source_targets,
             language_reports=language_reports,
             heldout_group_non_eval=heldout_group_non_eval,
+            variant_excluded_mask=variant_excluded_mask,
             validate_test_blocked_indexes=validate_test_blocked_indexes,
             ngram_train_blocked_indexes=ngram_train_blocked_indexes,
             train_eval_blocked_indexes=train_eval_blocked_indexes,
@@ -754,6 +825,7 @@ def validate_report(report: dict) -> None:
         failures["complete"] = report.get("complete")
     for key in (
         "synthetic_eval_rows",
+        "variant_eval_rows",
         "lexeme_eval_rows",
         "lexical_like_eval_rows",
         "mt_ineligible_eval_rows",

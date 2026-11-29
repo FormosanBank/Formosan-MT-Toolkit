@@ -286,11 +286,14 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
                     else ""
                 ),
                 "units": sorted(part.strip() for part in args.units.split(",") if part.strip()),
+                "include_form_variants": bool(args.include_form_variants),
             },
             [
                 script("scripts/local/make_corpus.py"),
                 script("scripts/local/extraction_inventory.py"),
+                script("scripts/local/mt_standardization.py"),
                 script("scripts/local/pipeline_common.py"),
+                script("scripts/local/xml_repairs.py"),
             ],
         )
         extract_cached = (
@@ -316,6 +319,11 @@ def build_language(lang: Language, args: argparse.Namespace, paths: BuildPaths) 
                     args.units,
                     "--monolingual-out",
                     str(raw_monolingual),
+                    *(
+                        ["--include-form-variants"]
+                        if args.include_form_variants
+                        else []
+                    ),
                 ],
                 "bilingual extraction",
             )

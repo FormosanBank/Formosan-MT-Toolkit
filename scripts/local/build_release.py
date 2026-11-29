@@ -384,6 +384,7 @@ def write_manifest(
             "public": args.public,
             "qc_revision": args.qc_revision,
             "units": args.units,
+            "include_form_variants": bool(args.include_form_variants),
             "language_workers": args.language_workers,
             "analysis_workers": args.analysis_workers,
             "incremental_stage_cache": not args.no_stage_cache,

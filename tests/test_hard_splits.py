@@ -435,6 +435,80 @@ class HardSplitTests(unittest.TestCase):
         self.assertFalse(lexical_validation["ok"])
         self.assertEqual(lexical_validation["lexical_quality_rows"], 1)
 
+    def test_form_variants_follow_the_base_row_split(self) -> None:
+        raw = self.hard_split_fixture()
+        human = raw[
+            raw["pivot_origin"].eq("original") & raw["row_type"].eq("sentence")
+        ]
+        variant_rows = [
+            {
+                **row.to_dict(),
+                "row_id": f"variant-{row['row_id']}",
+                "source_record_id": f"variant-{row['source_record_id']}",
+                "formosan_sentence": f"{row['formosan_sentence']}q",
+                "variant_of": row["row_id"],
+            }
+            for _, row in human.iterrows()
+        ]
+        raw = add_mt_contract(
+            pd.concat([raw, pd.DataFrame(variant_rows)], ignore_index=True)
+        )
+        raw["variant_of"] = raw.get(
+            "variant_of",
+            pd.Series("", index=raw.index),
+        ).fillna("")
+        keyed = add_normalized_columns(
+            raw,
+            target_col="english_sentence",
+            target_lang="english",
+        )
+        output, excluded, _, report = build_hard_split(
+            keyed,
+            target_col="english_sentence",
+            test_ratio=0.10,
+            val_ratio=0.05,
+            seed=42,
+            min_formosan_tokens=1,
+            min_target_tokens=1,
+            min_combined_tokens=2,
+            min_punctuated_combined_tokens=2,
+            min_test_rows=5,
+            min_validate_rows=2,
+            ngram_threshold=0.82,
+            registry_in=None,
+        )
+
+        splits = dict(zip(output["row_id"], output["split"], strict=True))
+        variants = output[output["variant_of"].astype(str).ne("")]
+        self.assertFalse(variants.empty)
+        self.assertTrue(variants["split"].eq("train").all())
+        self.assertTrue(
+            all(splits[row["variant_of"]] == "train" for _, row in variants.iterrows())
+        )
+        excluded_variants = excluded[excluded["variant_of"].astype(str).ne("")]
+        self.assertEqual(report["variant_eval_rows"], 0)
+        self.assertEqual(report["variant_train_rows"], len(variants))
+        self.assertEqual(report["variant_excluded_rows"], len(excluded_variants))
+        self.assertTrue(report["complete"], report)
+
+        validation = validate_splits(
+            output,
+            target_col="english_sentence",
+            min_test_ratio=0.10,
+            min_validate_ratio=0.05,
+            min_test_rows=5,
+            min_validate_rows=2,
+            ngram_threshold=0.82,
+            min_formosan_tokens=1,
+            min_target_tokens=1,
+            min_combined_tokens=2,
+            min_punctuated_combined_tokens=2,
+            split_report=report,
+        )
+        self.assertTrue(validation["ok"], validation)
+        self.assertEqual(validation["variant_eval_rows"], 0)
+        self.assertEqual(validation["variant_base_eval_rows"], 0)
+
     def test_hard_split_is_deterministic_for_identical_input(self) -> None:
         keyed = add_normalized_columns(
             self.hard_split_fixture(),

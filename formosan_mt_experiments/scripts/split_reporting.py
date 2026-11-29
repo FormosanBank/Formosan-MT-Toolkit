@@ -14,6 +14,8 @@ from mt_common import (
     evaluation_candidate_mask,
     split_counts,
     split_counts_by_language,
+    train_only_rows,
+    variant_row_mask,
 )
 from split_allocation import group_assignment_tolerance, source_assignment_tolerance
 from split_similarity import overlap_summary
@@ -35,6 +37,7 @@ class SplitReportContext:
     source_targets: dict[tuple[str, str], tuple[int, int]]
     language_reports: dict[str, dict]
     heldout_group_non_eval: pd.Series
+    variant_excluded_mask: pd.Series
     validate_test_blocked_indexes: set[int]
     ngram_train_blocked_indexes: set[int]
     train_eval_blocked_indexes: set[int]
@@ -87,11 +90,12 @@ def build_split_report(context: SplitReportContext) -> dict:
     for language, language_frame in output.groupby("lang_code", sort=True):
         language_key = str(language)
         counts = Counter(language_frame["split"])
+        train_only = train_only_rows(language_frame)
         synthetic = language_frame.get(
             "pivot_origin",
             pd.Series("original", index=language_frame.index),
         ).astype(str).eq("synthetic")
-        human_frame = language_frame[~synthetic]
+        human_frame = language_frame[~train_only]
         human_counts = Counter(human_frame["split"])
         human_rows = len(human_frame)
         target_test, target_validate = context.targets[language_key]
@@ -131,19 +135,26 @@ def build_split_report(context: SplitReportContext) -> dict:
                 ),
                 "synthetic_eval_rows": int(
                     (
-                        language_frame.get(
-                            "pivot_origin",
-                            pd.Series("original", index=language_frame.index),
-                        ).eq("synthetic")
+                        synthetic
                         & language_frame["split"].isin({"test", "validate"})
+                    ).sum()
+                ),
+                "variant_eval_rows": int(
+                    (
+                        variant_row_mask(language_frame)
+                        & language_frame["split"].isin({"test", "validate"})
+                    ).sum()
+                ),
+                "variant_rows": int(variant_row_mask(language_frame).sum()),
+                "variant_train_rows": int(
+                    (
+                        variant_row_mask(language_frame)
+                        & language_frame["split"].eq("train")
                     ).sum()
                 ),
                 "human_eval_rows": int(
                     (
-                        ~language_frame.get(
-                            "pivot_origin",
-                            pd.Series("original", index=language_frame.index),
-                        ).eq("synthetic")
+                        ~train_only
                         & language_frame["split"].isin({"test", "validate"})
                     ).sum()
                 ),
@@ -168,15 +179,8 @@ def build_split_report(context: SplitReportContext) -> dict:
         language_key = str(language)
         source_reports[language_key] = {}
         source_shortfalls[language_key] = {}
-        language_synthetic = (
-            language_frame.get(
-                "pivot_origin",
-                pd.Series("original", index=language_frame.index),
-            )
-            .astype(str)
-            .eq("synthetic")
-        )
-        human_language = language_frame[~language_synthetic]
+        language_train_only = train_only_rows(language_frame)
+        human_language = language_frame[~language_train_only]
         eligible_language = language_frame[context.candidate_mask.loc[language_frame.index]]
         all_distribution = Counter(human_language["_source_corpus"])
         split_distributions = {
@@ -212,7 +216,10 @@ def build_split_report(context: SplitReportContext) -> dict:
                 "pivot_origin",
                 pd.Series("original", index=source_frame.index),
             ).astype(str).eq("synthetic")
-            human_source_rows = int((~synthetic_source).sum())
+            variant_source = variant_row_mask(source_frame)
+            human_source_rows = int(
+                (~train_only_rows(source_frame)).sum()
+            )
             assignment_tolerance = source_assignment_tolerance(
                 frame,
                 source_frame.index,
@@ -223,6 +230,7 @@ def build_split_report(context: SplitReportContext) -> dict:
                 "input_rows": len(source_frame),
                 "human_input_rows": human_source_rows,
                 "synthetic_input_rows": int(synthetic_source.sum()),
+                "variant_input_rows": int(variant_source.sum()),
                 "eligible_sentence_rows": len(eligible_source),
                 "similarity_safe_sentence_rows": len(similarity_safe_source),
                 "eligible_human_rows": len(eligible_source),
@@ -277,7 +285,11 @@ def build_split_report(context: SplitReportContext) -> dict:
             )
         ).sum()
     )
-    output_complete = len(output) == len(frame) and context.excluded.empty
+    variant_excluded_rows = int(context.variant_excluded_mask.sum())
+    output_complete = (
+        len(output) + variant_excluded_rows == len(frame)
+        and len(context.excluded) == variant_excluded_rows
+    )
     report = {
         "schema_version": 3,
         "complete": output_complete and not ratio_shortfalls and not source_shortfalls,
@@ -324,6 +336,13 @@ def build_split_report(context: SplitReportContext) -> dict:
                 & output["split"].eq("train")
             ).sum()
         ),
+        "variant_eval_rows": int(
+            (variant_row_mask(output) & output["split"].isin({"test", "validate"})).sum()
+        ),
+        "variant_train_rows": int(
+            (variant_row_mask(output) & output["split"].eq("train")).sum()
+        ),
+        "variant_excluded_rows": variant_excluded_rows,
         "mt_ineligible_eval_rows": int(
             (
                 ~bool_series(

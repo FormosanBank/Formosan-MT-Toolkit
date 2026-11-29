@@ -219,10 +219,18 @@ def human_pairs(root: Path, title: str, short: str) -> dict[str, set[tuple[str, 
     target_column = f"{title.lower()}_sentence"
     columns = ["lang_code", "formosan_sentence", target_column, "pivot_origin"]
     try:
+        header = pd.read_csv(path, nrows=0).columns
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot read final corpus {path}: {exc}") from exc
+    if "variant_of" in header:
+        columns.append("variant_of")
+    try:
         frame = pd.read_csv(path, usecols=columns, dtype=str, keep_default_na=False)
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Cannot read final corpus {path}: {exc}") from exc
     frame = frame[frame["pivot_origin"].eq("original")]
+    if "variant_of" in frame:
+        frame = frame[frame["variant_of"].astype(str).str.strip().eq("")]
     pairs: dict[str, set[tuple[str, str]]] = {}
     for language, source, target in zip(
         frame["lang_code"], frame["formosan_sentence"], frame[target_column], strict=True
