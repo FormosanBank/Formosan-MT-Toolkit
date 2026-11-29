@@ -856,7 +856,10 @@ def deduplicate_pairs(
     priority = {"sentence": 0, "lexeme": 1, "morpheme": 2, "unknown": 3}
     work["_priority"] = work["row_type"].map(priority).fillna(4)
     work["_order"] = range(len(work))
-    work = work.sort_values(["_pair_key", "_priority", "_order"], kind="stable")
+    # A FORM variant must never replace an identical pair from a real row.
+    variants = work.get("variant_of", pd.Series("", index=work.index))
+    work["_variant"] = variants.fillna("").astype(str).str.strip().ne("")
+    work = work.sort_values(["_pair_key", "_variant", "_priority", "_order"], kind="stable")
     canonical_ids = work.groupby("_pair_key", sort=False)["row_id"].first().to_dict()
     group_sizes = work.groupby("_pair_key", sort=False).size().to_dict()
     duplicate_mask = work.duplicated("_pair_key", keep="first")
@@ -869,7 +872,7 @@ def deduplicate_pairs(
     accepted = work[~duplicate_mask].copy()
     accepted["duplicate_group_size"] = accepted["_pair_key"].map(group_sizes).astype(int)
     accepted["pair_fingerprint"] = accepted["_pair_key"].map(hashlib_sha256)
-    drop_columns = ["_pair_key", "_priority", "_order"]
+    drop_columns = ["_pair_key", "_variant", "_priority", "_order"]
     return (
         accepted.sort_values("_order", kind="stable").drop(columns=drop_columns).reset_index(drop=True),
         duplicates.drop(columns=drop_columns).sort_index(kind="stable"),

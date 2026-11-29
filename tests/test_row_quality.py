@@ -27,6 +27,19 @@ from support import mt_contract_fields
 
 
 class RowQualityTests(unittest.TestCase):
+    def test_deduplication_keeps_the_real_row_over_an_identical_variant(self) -> None:
+        shared = {"formosan": "malu", "english": "good"}
+        frame = pd.DataFrame(
+            [
+                {**shared, "row_id": "variant", "row_type": "sentence", "variant_of": "base"},
+                {**shared, "row_id": "real", "row_type": "lexeme", "variant_of": ""},
+            ]
+        )
+        accepted, duplicates = deduplicate_pairs(frame, source_column="formosan", target_column="english")
+        self.assertEqual(accepted["row_id"].tolist(), ["real"])
+        self.assertEqual(duplicates["row_id"].tolist(), ["variant"])
+        self.assertNotIn("_variant", accepted.columns)
+
     def test_cjk_lookalikes_fold_without_changing_other_text(self) -> None:
         for lookalike, ordinary in (("\u2f64", "用"), ("\u2f6f", "石"), ("\u2f75", "竹"), ("\uf9f4", "林")):
             result = normalize_text(f"我{lookalike}，（ＡＢ）")
