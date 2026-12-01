@@ -27,7 +27,6 @@ from mt_common import (
     write_json,
 )
 from split_allocation import (
-    MAX_EVAL_SHARE_OF_ELIGIBLE,
     apply_registry,
     fill_assignments,
     fill_language_shortfalls,
@@ -369,7 +368,7 @@ def build_hard_split(
             print(
                 f"{language}: evaluation capped at {test_target:,} test and "
                 f"{validate_target:,} validation rows "
-                f"({MAX_EVAL_SHARE_OF_ELIGIBLE:.0%} of {eligible_total:,} eligible sentences)"
+                f"({SPLIT_DEFAULTS['max_eval_share_of_eligible']:.0%} of {eligible_total:,} eligible sentences)"
             )
 
     assignments, registry_stats = apply_registry(

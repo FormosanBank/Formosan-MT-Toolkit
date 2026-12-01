@@ -17,11 +17,7 @@ from mt_common import (
     train_only_rows,
     variant_row_mask,
 )
-from split_allocation import (
-    MAX_EVAL_SHARE_OF_ELIGIBLE,
-    group_assignment_tolerance,
-    source_assignment_tolerance,
-)
+from split_allocation import group_assignment_tolerance, source_assignment_tolerance
 from split_similarity import overlap_summary
 
 SPLIT_DEFAULTS = load_corpus_pipeline_config()["splits"]
@@ -388,7 +384,10 @@ def build_split_report(context: SplitReportContext) -> dict:
         "evaluation_selection": "seeded_uniform_within_language_and_source",
         "evaluation_length_balance": evaluation_length_balance(frame, context.candidate_mask),
         "ratio_basis": SPLIT_DEFAULTS["ratio_basis"],
-        "max_eval_share_of_eligible": MAX_EVAL_SHARE_OF_ELIGIBLE,
+        "evaluation_capacity_policy": {
+            name: SPLIT_DEFAULTS[name]
+            for name in ("max_eval_share_of_eligible", "min_capped_share_of_target")
+        },
         "required_human_ratios": {
             "train": round(1.0 - context.test_ratio - context.val_ratio, 12),
             "test": context.test_ratio,

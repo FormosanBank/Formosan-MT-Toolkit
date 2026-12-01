@@ -19,12 +19,6 @@ from experiment_config import load_corpus_pipeline_config
 from mt_common import train_only_rows, weighted_apportioned_counts
 
 SPLIT_DEFAULTS = load_corpus_pipeline_config()["splits"]
-# Ratios count every human pair, but only clean sentences can be evaluated. A
-# language with many short entries could otherwise lose nearly all of its clean
-# sentences to evaluation, so evaluation takes at most this share of them.
-MAX_EVAL_SHARE_OF_ELIGIBLE = 0.90
-# A larger cut than this points to a data problem, so it stops the build.
-MIN_CAPPED_SHARE_OF_TARGET = 0.50
 
 
 @dataclass(frozen=True)
@@ -139,23 +133,24 @@ def split_targets(
 ) -> tuple[int, int]:
     """Size evaluation from human pairs, within the clean-sentence capacity.
 
-    When the ratio targets need more than ``MAX_EVAL_SHARE_OF_ELIGIBLE`` of the
-    eligible sentences, test and validation shrink together and keep their
-    proportion. A cut below ``MIN_CAPPED_SHARE_OF_TARGET`` or a fixed minimum
-    fails.
+    Ratios count every human pair, but only clean sentences can be evaluated.
+    When the targets need more than ``max_eval_share_of_eligible`` of those
+    sentences, test and validation shrink together and keep their proportion.
+    A cut below ``min_capped_share_of_target`` points to a data problem, so it
+    fails, as does one below a fixed minimum.
     """
     if human_rows <= 0:
         return 0, 0
     desired_test = max(math.ceil(human_rows * test_ratio), min_test_rows)
     desired_validate = max(math.ceil(human_rows * val_ratio), min_validate_rows)
     required = desired_test + desired_validate
-    capacity = math.floor(eligible_total * MAX_EVAL_SHARE_OF_ELIGIBLE)
+    capacity = math.floor(eligible_total * SPLIT_DEFAULTS["max_eval_share_of_eligible"])
     if required <= capacity:
         return desired_test, desired_validate
     capped_test = round(capacity * desired_test / required)
     capped_validate = capacity - capped_test
     if (
-        capacity < required * MIN_CAPPED_SHARE_OF_TARGET
+        capacity < required * SPLIT_DEFAULTS["min_capped_share_of_target"]
         or capped_test < min_test_rows
         or capped_validate < min_validate_rows
     ):

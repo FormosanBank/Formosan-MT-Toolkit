@@ -407,6 +407,14 @@ def validate_splits(
             split_report_errors.append(
                 "split report human ratios do not match validation policy"
             )
+        expected_capacity_policy = {
+            name: SPLIT_DEFAULTS[name]
+            for name in ("max_eval_share_of_eligible", "min_capped_share_of_target")
+        }
+        if split_report.get("evaluation_capacity_policy") != expected_capacity_policy:
+            split_report_errors.append(
+                "split report evaluation capacity policy does not match validation"
+            )
         expected_length_policy = {
             "min_formosan_tokens": min_formosan_tokens,
             "min_target_tokens": min_target_tokens,

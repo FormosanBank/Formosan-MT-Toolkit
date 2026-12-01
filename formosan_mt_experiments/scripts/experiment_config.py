@@ -55,6 +55,8 @@ SHARED_SPLIT_FIELDS = (
     "min_combined_tokens",
     "min_punctuated_combined_tokens",
     "max_eval_units_per_side",
+    "max_eval_share_of_eligible",
+    "min_capped_share_of_target",
     "source_ratio_tolerance",
     "ratio_basis",
     "synthetic_eval_policy",

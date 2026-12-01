@@ -33,6 +33,8 @@
     "min_combined_tokens": 6,
     "min_punctuated_combined_tokens": 5,
     "max_eval_units_per_side": 384,
+    "max_eval_share_of_eligible": 0.90,
+    "min_capped_share_of_target": 0.50,
     "source_ratio_tolerance": 0.02,
     "ratio_basis": "deduplicated_human_pairs_by_language_and_source",
     "synthetic_eval_policy": "train_only_after_human_split",
