@@ -34,7 +34,8 @@ domain labels; the corpus and model contracts contain no domain classifier or
 domain tags.
 
 - the corpus, profile, standardization namespace, and artifact hashes;
-- 70/10/20 train/validation/test proportions from deduplicated human English
+- within a cap of 90% of each language's eligible sentences, 70/10/20
+  train/validation/test proportions from deduplicated human English
   pairs and 85/5/10 from deduplicated human Chinese pairs in every language,
   with capacity-aware source-corpus representation;
 - human sentence references only in evaluation; synthetic pivots and `ver=alt`

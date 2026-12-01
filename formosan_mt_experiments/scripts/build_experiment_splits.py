@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,7 @@ from mt_common import (
     write_json,
 )
 from split_allocation import (
+    MAX_EVAL_SHARE_OF_ELIGIBLE,
     apply_registry,
     fill_assignments,
     fill_language_shortfalls,
@@ -359,7 +361,16 @@ def build_hard_split(
             ),
             "target_test_rows": test_target,
             "target_validate_rows": validate_target,
+            "evaluation_capped": test_target + validate_target
+            < max(math.ceil(human_rows * test_ratio), min_test_rows)
+            + max(math.ceil(human_rows * val_ratio), min_validate_rows),
         }
+        if language_reports[str(language)]["evaluation_capped"]:
+            print(
+                f"{language}: evaluation capped at {test_target:,} test and "
+                f"{validate_target:,} validation rows "
+                f"({MAX_EVAL_SHARE_OF_ELIGIBLE:.0%} of {eligible_total:,} eligible sentences)"
+            )
 
     assignments, registry_stats = apply_registry(
         frame,
