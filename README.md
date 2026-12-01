@@ -122,7 +122,8 @@ Production builds fail unless all of these conditions hold:
 - only structurally standalone `<W>` entries with natural target text may enter
   as train-only lexemes; ambiguous lexical structures and translations are
   quarantined; source provenance never determines row eligibility;
-- each language splits its deduplicated human pairs 70/10/20
+- evaluation uses at most 90% of a language's eligible sentences; within that
+  limit, each language splits its deduplicated human pairs 70/10/20
   train/validation/test for English and 85/5/10 for Chinese, using only eligible
   human sentence rows in evaluation; human source-corpus representation is
   balanced where group capacity permits, and evaluation rows are a seeded

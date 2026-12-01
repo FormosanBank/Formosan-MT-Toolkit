@@ -235,7 +235,7 @@ pairwise split labels and builds the model-facing split. It:
    conflicts, blocks their full current similarity neighborhood, then refills
    evaluation from clean candidates; target overlap is conditioned by Formosan
    language, and no training rows are discarded to create the benchmark;
-7. fails if a language misses its exact quota or a source misses its declared
+7. fails if a language misses its target or a source misses its declared
    capacity-aware tolerance.
 
 Eligibility alone decides which rows may be held out. The sample order is a
@@ -267,7 +267,14 @@ independent validation, and model profiles load the same values; profile drift
 fails before training.
 
 The ratio denominator is every deduplicated human pair in each language.
-English reserves 20% for test and 10% for validation. Chinese reserves 10% for
+Evaluation uses at most 90% of a language's eligible sentences, so some clean
+sentences always stay in training. When the ratio targets need more, test and
+validation shrink together and keep their proportion. The split report marks
+that language `evaluation_capped`, and the split log names it. A cut to less
+than half of the target stops the build. Both limits are set in
+`config/corpus_pipeline.json` (`max_eval_share_of_eligible` and
+`min_capped_share_of_target`), and the validator and model profiles must match
+them. English reserves 20% for test and 10% for validation. Chinese reserves 10% for
 test and 5% for validation. Evaluation is populated only with eligible human
 sentences. Synthetic rows do not change those quotas and are added to training
 afterward, so final augmented-corpus percentages are intentionally more

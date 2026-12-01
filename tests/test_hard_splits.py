@@ -98,15 +98,26 @@ class HardSplitTests(unittest.TestCase):
             ),
             (2_000, 1_000),
         )
-        with self.assertRaisesRegex(ValueError, "requires 3,000"):
-            split_targets(
+
+    def test_split_targets_leave_clean_sentences_for_training(self) -> None:
+        def targets(eligible_total: int, **minimums: int) -> tuple[int, int]:
+            return split_targets(
                 human_rows=20_000,
-                eligible_total=2_999,
+                eligible_total=eligible_total,
                 test_ratio=0.10,
                 val_ratio=0.05,
-                min_test_rows=0,
-                min_validate_rows=0,
+                min_test_rows=minimums.get("test", 0),
+                min_validate_rows=minimums.get("validate", 0),
             )
+
+        # 3,000 rows are exactly 90% of 3,334 eligible sentences, so no cap.
+        self.assertEqual(targets(3_334), (2_000, 1_000))
+        # Above 90%, both splits shrink and keep their 2:1 proportion.
+        self.assertEqual(targets(2_999), (1_799, 900))
+        self.assertEqual(targets(1_667), (1_000, 500))
+        for eligible, minimums in ((1_666, {}), (0, {}), (2_999, {"test": 1_800})):
+            with self.subTest(eligible=eligible), self.assertRaisesRegex(ValueError, "requires 3,000"):
+                targets(eligible, **minimums)
 
     def test_weighted_apportionment_redistributes_capacity_shortfall(self) -> None:
         self.assertEqual(

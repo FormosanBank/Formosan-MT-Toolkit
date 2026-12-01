@@ -131,18 +131,34 @@ def split_targets(
     min_test_rows: int,
     min_validate_rows: int,
 ) -> tuple[int, int]:
-    """Size evaluation from human pairs and fail when quality capacity is short."""
+    """Size evaluation from human pairs, within the clean-sentence capacity.
+
+    Ratios count every human pair, but only clean sentences can be evaluated.
+    When the targets need more than ``max_eval_share_of_eligible`` of those
+    sentences, test and validation shrink together and keep their proportion.
+    A cut below ``min_capped_share_of_target`` points to a data problem, so it
+    fails, as does one below a fixed minimum.
+    """
     if human_rows <= 0:
         return 0, 0
     desired_test = max(math.ceil(human_rows * test_ratio), min_test_rows)
     desired_validate = max(math.ceil(human_rows * val_ratio), min_validate_rows)
     required = desired_test + desired_validate
-    if required > eligible_total:
+    capacity = math.floor(eligible_total * SPLIT_DEFAULTS["max_eval_share_of_eligible"])
+    if required <= capacity:
+        return desired_test, desired_validate
+    capped_test = round(capacity * desired_test / required)
+    capped_validate = capacity - capped_test
+    if (
+        capacity < required * SPLIT_DEFAULTS["min_capped_share_of_target"]
+        or capped_test < min_test_rows
+        or capped_validate < min_validate_rows
+    ):
         raise ValueError(
             f"Human-corpus split requires {required:,} evaluation rows from "
             f"{eligible_total:,} eligible sentences across {human_rows:,} human pairs"
         )
-    return desired_test, desired_validate
+    return capped_test, capped_validate
 
 
 def candidate_groups(

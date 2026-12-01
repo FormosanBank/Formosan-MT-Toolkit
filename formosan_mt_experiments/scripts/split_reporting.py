@@ -384,6 +384,10 @@ def build_split_report(context: SplitReportContext) -> dict:
         "evaluation_selection": "seeded_uniform_within_language_and_source",
         "evaluation_length_balance": evaluation_length_balance(frame, context.candidate_mask),
         "ratio_basis": SPLIT_DEFAULTS["ratio_basis"],
+        "evaluation_capacity_policy": {
+            name: SPLIT_DEFAULTS[name]
+            for name in ("max_eval_share_of_eligible", "min_capped_share_of_target")
+        },
         "required_human_ratios": {
             "train": round(1.0 - context.test_ratio - context.val_ratio, 12),
             "test": context.test_ratio,
