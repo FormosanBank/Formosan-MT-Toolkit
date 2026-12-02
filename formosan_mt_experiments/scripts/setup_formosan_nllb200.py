@@ -240,14 +240,20 @@ def is_cjk_character(token: str) -> bool:
     )
 
 
-def mean_with_noise(
-    rows: torch.Tensor,
-    generator: torch.Generator,
-) -> torch.Tensor:
-    """Mean of rows plus small noise, so new rows do not start identical."""
-    std = rows.float().std(dim=0).clamp_min(1e-6) * 0.01
-    noise = torch.randn(rows.shape[1], generator=generator) * std
-    return (rows.float().mean(dim=0) + noise).to(rows.dtype)
+def noisy_mean_sampler(rows: torch.Tensor, generator: torch.Generator):
+    """Return a function giving the mean of rows plus small noise.
+
+    The statistics are computed once; each call draws new noise, so new rows
+    do not start identical.
+    """
+    mean = rows.float().mean(dim=0)
+    scale = rows.float().std(dim=0).clamp_min(1e-6) * 0.01
+
+    def sample() -> torch.Tensor:
+        noise = torch.randn(mean.shape[0], generator=generator) * scale
+        return (mean + noise).to(rows.dtype)
+
+    return sample
 
 
 def realign_embeddings(
@@ -271,6 +277,12 @@ def realign_embeddings(
     cjk_ids = [
         index for token, index in old_vocab.items() if is_cjk_character(token)
     ]
+    any_row = noisy_mean_sampler(old_embeddings, generator)
+    cjk_row = (
+        noisy_mean_sampler(old_embeddings[cjk_ids], generator)
+        if cjk_ids
+        else any_row
+    )
     characters_initialized = 0
     with torch.no_grad():
         for token, new_id in new_vocab.items():
@@ -285,14 +297,10 @@ def realign_embeddings(
                 if ascii_quote is not None:
                     ids = source_piece_ids(old_tokenizer, ascii_quote)
                     embeddings[new_id] = old_embeddings[ids].mean(dim=0)
-                elif is_cjk_character(token) and cjk_ids:
-                    embeddings[new_id] = mean_with_noise(
-                        old_embeddings[cjk_ids], generator
-                    )
+                elif is_cjk_character(token):
+                    embeddings[new_id] = cjk_row()
                 else:
-                    embeddings[new_id] = mean_with_noise(
-                        old_embeddings, generator
-                    )
+                    embeddings[new_id] = any_row()
                 characters_initialized += 1
             else:
                 ids = source_piece_ids(old_tokenizer, token)
