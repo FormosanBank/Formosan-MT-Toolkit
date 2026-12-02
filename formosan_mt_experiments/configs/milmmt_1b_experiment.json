@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "recipe_id": "milmmt46-1b-v1-directional-v6",
+  "recipe_id": "milmmt46-1b-v1-directional-v7",
   "model_family": "milmmt",
   "model_variant": "milmmt-1b",
   "corpus_pipeline_version": "formosan-mt-corpus-v3",
@@ -54,7 +54,7 @@
     "use_metadata": true
   },
   "comparison": {
-    "baseline_recipe_id": "nllb200-spm8k-directional-v9",
+    "baseline_recipe_id": "nllb200-spm8k-directional-v10",
     "budget_basis": "sample_presentations",
     "sample_presentations": 19200000,
     "claim_scope": "matched_data_exposure_not_parameter_or_flop_matched",
