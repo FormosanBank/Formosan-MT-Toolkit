@@ -6,7 +6,7 @@ for the same corpus and direction. The report gives each metric's difference,
 its confidence interval, and a paired bootstrap p-value for the pooled corpus,
 the macro average over languages, the source-balanced macro average, the
 long-sentence slice, and every language. It also labels the size of each
-headline difference and warns about small test slices.
+headline difference (chrF++, or chrF2 for f2zh) and warns about small test slices.
 """
 
 from __future__ import annotations
@@ -23,15 +23,15 @@ from mt_metrics import (
     TOP_LENGTH_BIN,
     SentenceStatistics,
     bleu_tokenizer_for,
+    headline_metric,
     paired_bootstrap_comparison,
     sentence_statistics,
 )
 
-HEADLINE_METRIC = METRIC_NAMES[0]
 # Kocmi et al. 2024, "Navigating the Metrics Maze: Reconciling Score Magnitudes
 # and Accuracies": over 6,530 system pairs, chrF needs a difference of about
 # 1.6 for 80% agreement with human rankings and about 3.1 for 90%. They measured
-# chrF; the rounded bounds below apply it to chrF++.
+# chrF; the rounded bounds below apply it to chrF++ and chrF2.
 NOISE_BELOW = 1.0
 LARGE_ABOVE = 3.0
 MIN_SEGMENTS = 500
@@ -71,15 +71,16 @@ def delta_label(delta: float, lower: float, upper: float) -> str:
     return "large" if abs(delta) > LARGE_ABOVE else "incremental"
 
 
-def add_delta_labels(report: dict, languages: list[str]) -> None:
-    """Label every scope in place and list the slices too small to trust."""
+def add_delta_labels(report: dict, languages: list[str], headline: str) -> None:
+    """Label every scope by its ``headline`` metric and list the slices too small to trust."""
+    report["headline_metric"] = headline
     scopes = [report["metrics"], report["macro"], *report["by_stratum"].values()]
     for key in ("macro_by_source_corpus", "long_sentences"):
         scope = report.get(key)
-        if scope and HEADLINE_METRIC in scope:
+        if scope and headline in scope:
             scopes.append(scope)
     for values in scopes:
-        metric = values[HEADLINE_METRIC]
+        metric = values[headline]
         metric["label"] = delta_label(metric["delta"], metric["delta_lower"], metric["delta_upper"])
     segments = Counter(languages)
     report["segments_by_stratum"] = dict(sorted(segments.items()))
@@ -87,6 +88,8 @@ def add_delta_labels(report: dict, languages: list[str]) -> None:
 
 
 def format_report(report: dict) -> str:
+    headline = report["headline_metric"]
+
     def row(label: str, values: dict) -> str:
         cells = []
         for name in METRIC_NAMES:
@@ -96,21 +99,21 @@ def format_report(report: dict) -> str:
                 f"{metric['delta']:+.2f} [{metric['delta_lower']:+.2f}, {metric['delta_upper']:+.2f}] "
                 f"p={metric['p_value']:.3f}{marker}"
             )
-        cells.append(values[HEADLINE_METRIC]["label"])
+        cells.append(values[headline]["label"])
         return f"| {label} | " + " | ".join(cells) + " |"
 
     lines = [
         "| Scope | " + " | ".join(f"{name} delta [95% CI]" for name in METRIC_NAMES)
-        + f" | {HEADLINE_METRIC} change |",
+        + f" | {headline} change |",
         "|---|" + "---|" * (len(METRIC_NAMES) + 1),
         row("All test rows", report["metrics"]),
         row("Macro average over languages", report["macro"]),
     ]
     source_macro = report.get("macro_by_source_corpus")
-    if source_macro and HEADLINE_METRIC in source_macro:
+    if source_macro and headline in source_macro:
         lines.append(row(f"Macro average over source corpora ({source_macro['groups']} groups)", source_macro))
     long_sentences = report.get("long_sentences")
-    if long_sentences and HEADLINE_METRIC in long_sentences:
+    if long_sentences and headline in long_sentences:
         label = f"Long sentences ({long_sentences['length_bin']}, n={long_sentences['segments']})"
         lines.append(row(label, long_sentences))
     lines.extend(row(f"`{language}`", values) for language, values in report["by_stratum"].items())
@@ -215,7 +218,7 @@ def compare_systems(
         samples=samples,
         seed=seed,
     )
-    add_delta_labels(report, languages)
+    add_delta_labels(report, languages, headline_metric(direction))
     return report
 
 

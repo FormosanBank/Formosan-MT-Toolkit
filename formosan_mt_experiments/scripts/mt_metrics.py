@@ -12,9 +12,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from formosan_mt_inference import restore_chinese_punctuation
 from sacrebleu.metrics import BLEU, CHRF, TER
 
-# The first metric is the headline in reports and comparisons.
+# Reports list metrics in this order. headline_metric picks the headline.
 METRIC_NAMES = ("chrF++", "BLEU", "chrF2", "TER")
 CONFIDENCE = 0.95
 # Bounds one block of bootstrap resample counts to about 32 MB.
@@ -38,9 +39,32 @@ def length_bin(tokens: int) -> str:
     return TOP_LENGTH_BIN
 
 
+def is_chinese_output(direction: str) -> bool:
+    return str(direction).strip().lower() == "f2zh"
+
+
 def bleu_tokenizer_for(direction: str) -> str:
     """Chinese output has no word boundaries, so it needs sacreBLEU's zh tokenizer."""
-    return "zh" if str(direction).strip().lower() == "f2zh" else "13a"
+    return "zh" if is_chinese_output(direction) else "13a"
+
+
+def headline_metric(direction: str) -> str:
+    """Name the headline metric for a direction.
+
+    chrF++ adds word n-grams, and an unspaced Chinese sentence is about one
+    word, so Chinese output uses chrF2, which reads character n-grams only.
+    """
+    return "chrF2" if is_chinese_output(direction) else "chrF++"
+
+
+def finalize_hypotheses(hypotheses: Sequence[str], direction: str) -> list[str]:
+    """Restore Chinese punctuation in Chinese output; leave other targets alone.
+
+    Every system scored into Chinese passes through this before saving and scoring.
+    """
+    if not is_chinese_output(direction):
+        return list(hypotheses)
+    return [restore_chinese_punctuation(str(text)) for text in hypotheses]
 
 
 @dataclass(frozen=True)

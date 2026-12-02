@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -56,6 +57,84 @@ def normalize_formosan(
         )
     assert_idempotent(result, context=context, profile=profile)
     return result.text
+
+
+# CJK ideographs plus CJK and full-width punctuation, including the ellipsis and dash.
+_CJK = "\u2014\u2026\u2e80-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef"
+_CJK_CHAR = re.compile(f"[{_CJK}]")
+_MARKS = {",": "，", "?": "？", "!": "！", ":": "：", ";": "；", "(": "（", ")": "）", "...": "…"}
+_ELLIPSIS = r"(?<!\.)\.\.\.(?!\.)"
+_MARK = rf"(?:{_ELLIPSIS}|[,?!:;()])"
+_MARK_RUN = re.compile(rf"\s*{_MARK}(?:\s*{_MARK})*\s*")
+_PAIRED_PARENS = re.compile(r"\s*\(([^()]*)\)\s*")
+_PAIRED_QUOTES = re.compile(r'\s*"([^"]*)"\s*')
+
+
+def _is_cjk(char: str) -> bool:
+    return bool(char) and _CJK_CHAR.match(char) is not None
+
+
+def _neighbors_cjk(text: str, match: re.Match[str]) -> tuple[bool, bool]:
+    """Say whether the text before and after a match is CJK, ignoring spaces."""
+    return (
+        _is_cjk(text[: match.start()].rstrip()[-1:]),
+        _is_cjk(text[match.end() :].lstrip()[:1]),
+    )
+
+
+def _with_outer_spaces(match: re.Match[str], body: str, left: bool, right: bool) -> str:
+    """Put ``body`` where ``match`` was, dropping spaces that touch CJK text."""
+    run = match.group(0)
+    lead = run[: len(run) - len(run.lstrip())]
+    trail = run[len(run.rstrip()) :]
+    return ("" if left else lead) + body + ("" if right else trail)
+
+
+def _replace_pairs(text: str, pattern: re.Pattern[str], open_mark: str, close_mark: str) -> str:
+    """Convert matched pairs that hold CJK text or sit next to it."""
+
+    def convert(match: re.Match[str]) -> str:
+        left, right = _neighbors_cjk(text, match)
+        inner = match.group(1)
+        if not (left or right or _CJK_CHAR.search(inner)):
+            return match.group(0)
+        return _with_outer_spaces(match, f"{open_mark}{inner.strip()}{close_mark}", left, right)
+
+    return pattern.sub(convert, text)
+
+
+def _replace_runs(text: str) -> str:
+    """Convert runs of marks that sit next to CJK text."""
+
+    def convert(match: re.Match[str]) -> str:
+        left, right = _neighbors_cjk(text, match)
+        if not (left or right):
+            return match.group(0)
+        marks = "".join(_MARKS[mark] for mark in re.findall(_MARK, match.group(0)))
+        return _with_outer_spaces(match, marks, left, right)
+
+    return _MARK_RUN.sub(convert, text)
+
+
+def restore_chinese_punctuation(text: str) -> str:
+    """Return Chinese model output with full-width punctuation restored.
+
+    NLLB's SentencePiece normalizer turns full-width punctuation into ASCII, so
+    a Chinese model can only emit `, ? ! : ; ( ) ...` and `"`. This maps them to
+    `，？！：；（）…` and `＂` when a mark touches CJK text, ignoring spaces, and
+    removes the spaces the decoder leaves between a mark and CJK text.
+    Parentheses and quotes convert as pairs when the pair holds CJK text or
+    sits next to it. Marks between digits (`1,000`) or between Latin words are
+    unchanged. Each pass only turns ASCII marks into full-width ones, so the
+    loop ends and a second call changes nothing.
+    """
+    while True:
+        restored = _replace_pairs(text, _PAIRED_PARENS, "（", "）")
+        restored = _replace_pairs(restored, _PAIRED_QUOTES, "＂", "＂")
+        restored = _replace_runs(restored)
+        if restored == text:
+            return text
+        text = restored
 
 
 def main() -> None:

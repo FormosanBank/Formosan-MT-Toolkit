@@ -308,8 +308,20 @@ and every bootstrap resample is a sum over rows instead of a new scoring pass.
 A 1,000-sample bootstrap over a full test set takes seconds.
 
 chrF++ (`CHRF(word_order=2)`) is the headline metric because low-resource MT
-work reports it. chrF2 is read from the same counts. Checkpoints are still
-selected on validation chrF2.
+work reports it, except for `f2zh`. chrF++ adds word n-grams, and an unspaced
+Chinese sentence is about one word, so `f2zh` uses chrF2, which reads character
+n-grams only. `headline_metric` in `mt_metrics.py` is the one definition; reports,
+comparisons, and model cards follow it. chrF2 is read from the same counts, and
+every report keeps all four metrics. Checkpoints are selected on validation chrF2.
+
+NLLB's tokenizer turns full-width punctuation into ASCII, so a Chinese model
+cannot output `，？！：；（）…` or `＂` while references keep them.
+`restore_chinese_punctuation` in `formosan_mt_inference.py` maps the ASCII marks
+back when they touch CJK text and leaves digits, Latin text, and URLs alone.
+Validation generation, `evaluate_directional.py`, and `memory_baseline.py` apply
+it to every `f2zh` hypothesis before saving and scoring, and the model card
+example calls it. Quotes become `＂` because that is what most references use.
+Other marks, such as `。` and `「」`, already survive the tokenizer.
 
 Each report contains:
 
@@ -355,7 +367,7 @@ python scripts/memory_baseline.py \
   --output-json "$REPORT/metrics_f2en_memory.json"
 ```
 
-Run it once per direction. The report gives chrF++ and the other text metrics
+Run it once per direction. The report gives the headline metric and the other text metrics
 per language plus the macro average over languages.
 
 ## Comparing Two Systems
@@ -380,7 +392,7 @@ system is better. The source-balanced average weights each source corpus with
 at least 30 test segments equally; the long-sentence slice is the `033_plus`
 source-length bin. Both are also scored and labeled like the other scopes.
 
-Each chrF++ difference also gets a size label:
+Each difference in the headline metric (chrF++, or chrF2 for `f2zh`) also gets a size label:
 
 - `noise`: the interval includes 0, or the change is under 1 point.
 - `incremental`: the interval excludes 0 and the change is 1 to 3 points.
