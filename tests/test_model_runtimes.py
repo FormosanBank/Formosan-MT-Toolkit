@@ -258,7 +258,9 @@ class ChinesePunctuationRestorationTests(unittest.TestCase):
         evaluation = pd.DataFrame(
             {"lang_code": ["ami", "ami"], "formosan_sentence": ["a b", "c d"], "chinese_sentence": ["x", "y"]}
         )
-        args = SimpleNamespace(validate_tags=False, target_lang="chinese", target_col="chinese_sentence", use_tags=True)
+        args = SimpleNamespace(
+            validate_tags=False, target_lang="chinese", target_col="chinese_sentence", use_tags=True, mbr_candidates=1
+        )
         runtime = SimpleNamespace(
             task_spec=lambda *a, **k: None,
             validate_task=lambda *a, **k: None,

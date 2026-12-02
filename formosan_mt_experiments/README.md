@@ -286,6 +286,33 @@ their steps in `experiment_metadata.json`. Choose between `averaged/` and
 `best/` on validation only (score both on the validation sample, as training
 does), then run the test evaluation once on the chosen one.
 
+## Tuning Decoding On Validation
+
+Choose the length penalty (and optionally MBR) on validation data, then
+evaluate test once with the chosen file. `tune_decoding.py` refuses the test
+split. It samples validation rows per language with the same seeded rule as
+training, tries each `--length-penalties` value (default 0.8 1.0 1.2), scores
+each with the direction's headline metric (macro over languages, after
+Chinese punctuation restoration), and records seconds per sentence.
+
+```bash
+python scripts/tune_decoding.py <same options as evaluate_directional.py, without --output-csv> \
+  --output-json tuned_f2en.json --mbr-candidates 8
+python scripts/evaluate_directional.py <usual options> --decoding-config tuned_f2en.json
+```
+
+With `--mbr-candidates N` (above 1), MBR also runs at the best length penalty.
+It takes the N best beams (beam width is raised to N if smaller) and returns the
+one with the highest mean chrF2 against the other candidates. That uses the
+same beams the decoder already searched, so it is deterministic. MBR costs
+about N times the generation time, so check `seconds_per_sentence` before using
+it. Tune each direction separately; the file is tied to one direction,
+checkpoint, input CSV, and set of fixed decoding options, and evaluation
+refuses a mismatch. The report's `decoding` section records the settings and
+that they came from validation. Without `--decoding-config`, evaluation is
+unchanged. `slurm/tune_decoding.sl` runs the tuning on Slurm
+(`LENGTH_PENALTIES="0.8 1.0 1.2"`, `MBR_CANDIDATES=8`).
+
 Predictions are written as soon as generation finishes. Scoring then tokenizes
 each sentence once and keeps its chrF++, BLEU, and TER counts, so every slice
 and every bootstrap resample is a sum over rows instead of a new scoring pass.
@@ -434,6 +461,7 @@ they know, and use at least two annotators per language when possible.
 | `train_directional.py` | Sampling, optimization, validation, and resume. |
 | `average_checkpoints.py` | Averages kept checkpoints into one loadable checkpoint. |
 | `evaluate_directional.py` | Selected-checkpoint test evaluation. |
+| `tune_decoding.py` | Validation-only search over length penalty and MBR. |
 | `memory_baseline.py` | Nearest-training-source retrieval baseline. |
 | `mt_metrics.py` | Sentence statistics, chrF++, BLEU, chrF2, TER, intervals, and paired tests. |
 | `compare_predictions.py` | Paired significance test between two systems. |
