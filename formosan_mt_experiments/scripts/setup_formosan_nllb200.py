@@ -262,8 +262,11 @@ def realign_embeddings(
     new_tokenizer: NllbTokenizer,
     language_codes: set[str],
     target_characters: Iterable[str] = (),
+    language_code_source: str = "eng_Latn",
 ) -> dict[str, int]:
     old_vocab = old_tokenizer.get_vocab()
+    if language_code_source not in old_vocab:
+        raise SystemExit(f"Language code {language_code_source!r} is not in the base tokenizer")
     new_vocab = new_tokenizer.get_vocab()
     old_embeddings = model.get_input_embeddings().weight.detach().clone()
     model.resize_token_embeddings(len(new_tokenizer))
@@ -271,7 +274,7 @@ def realign_embeddings(
     copied = 0
     initialized = 0
     seeded_languages = 0
-    english_id = old_vocab["eng_Latn"]
+    source_id = old_vocab[language_code_source]
     target_set = set(target_characters)
     generator = torch.Generator().manual_seed(EMBEDDING_SEED)
     cjk_ids = [
@@ -290,7 +293,7 @@ def realign_embeddings(
                 embeddings[new_id] = old_embeddings[old_vocab[token]]
                 copied += 1
             elif token in language_codes:
-                embeddings[new_id] = old_embeddings[english_id]
+                embeddings[new_id] = old_embeddings[source_id]
                 seeded_languages += 1
             elif token in target_set:
                 ascii_quote = QUOTE_TO_ASCII.get(token)
@@ -311,7 +314,7 @@ def realign_embeddings(
         "shared_tokens_realigned": copied,
         "new_piece_rows_initialized": initialized,
         "target_character_rows_initialized": characters_initialized,
-        "formosan_language_rows_seeded_from_english": seeded_languages,
+        "formosan_language_rows_seeded": seeded_languages,
     }
 
 
@@ -336,6 +339,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-model-revision")
     parser.add_argument("--spm-vocab", type=int, default=8192)
     parser.add_argument("--min-char-frequency", type=int, default=3)
+    parser.add_argument(
+        "--language-code-source",
+        help="Base NLLB language code whose embedding seeds new Formosan codes. "
+        "Defaults to the profile's tokenizer.language_code_init_from.",
+    )
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     return parser.parse_args()
 
@@ -348,6 +356,7 @@ def main() -> None:
         raise SystemExit(
             f"Supported recipe requires --spm-vocab {expected_vocab}"
         )
+    language_code_source = args.language_code_source or profile["tokenizer"]["language_code_init_from"]
     base_model = args.base_model or profile["base_model"]["name"]
     base_revision = (
         args.base_model_revision
@@ -405,6 +414,8 @@ def main() -> None:
             revision=base_revision,
             use_fast=False,
         )
+        if language_code_source not in base_tokenizer.get_vocab():
+            raise SystemExit(f"Language code {language_code_source!r} is not in the base tokenizer")
         model = AutoModelForSeq2SeqLM.from_pretrained(
             base_model,
             revision=base_revision,
@@ -442,6 +453,7 @@ def main() -> None:
             tokenizer,
             set(language_codes),
             target_characters,
+            language_code_source,
         )
 
     model.config.decoder_start_token_id = tokenizer.eos_token_id
@@ -507,6 +519,7 @@ def main() -> None:
             "target_sentences_with_unk_before": unk_before,
             "target_sentences_with_unk_after": unk_after,
             "minimum_character_frequency": args.min_char_frequency,
+            "language_code_source": language_code_source,
             "languages": languages,
             "language_codes": language_codes,
             **embedding_report,
