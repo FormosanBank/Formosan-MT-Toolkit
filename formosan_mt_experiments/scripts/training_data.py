@@ -14,6 +14,7 @@ from mt_common import (
     is_formosan_to_target,
     read_parallel_csv,
     row_type_sampling_probs,
+    single_word_mask,
 )
 from mt_metrics import bleu_tokenizer_for, finalize_hypotheses, score_translations
 
@@ -126,6 +127,8 @@ def prepare_data(
             sampling_probs = row_type_sampling_probs(
                 normalized_train["row_type"],
                 args.lexical_row_sampling_weight,
+                normalized_train["formosan_sentence"],
+                args.single_word_row_sampling_weight,
             )
         except ValueError as exc:
             raise SystemExit(f"Cannot construct row sampling for {lang}: {exc}") from exc
@@ -162,7 +165,18 @@ def prepare_data(
             "row_type_sampling": {
                 "sentence_weight": 1.0,
                 "lexical_weight": float(args.lexical_row_sampling_weight),
-                "basis": "explicit XML row_type within each selected language",
+                "single_word_weight": float(args.single_word_row_sampling_weight),
+                "basis": "explicit XML row_type within each selected language; "
+                "single-word rows are sentence rows with one Formosan text unit",
+                "single_word_sentence_rows_by_language": {
+                    lang: int(
+                        (
+                            pd.Series(single_word_mask(info["df"]["formosan_sentence"]), index=info["df"].index)
+                            & info["df"]["row_type"].astype(str).str.strip().str.casefold().eq("sentence")
+                        ).sum()
+                    )
+                    for lang, info in train_by_lang.items()
+                },
                 "train_by_language": {
                     lang: {
                         str(row_type): int(count)

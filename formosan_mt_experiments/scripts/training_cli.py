@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from experiment_config import DEFAULT_PROFILE, load_profile
+from experiment_config import DEFAULT_PROFILE, LR_SCHEDULES, load_profile
 from mt_common import (
     direction_choices,
     normalize_target_language,
@@ -52,6 +52,12 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
     parser.add_argument("--max-length", type=int, default=defaults["max_length"])
     parser.add_argument("--learning-rate", type=float, default=defaults["learning_rate"])
     parser.add_argument("--warmup-steps", type=int, default=defaults["warmup_steps"])
+    parser.add_argument(
+        "--lr-schedule",
+        choices=LR_SCHEDULES,
+        default=defaults["lr_scheduler"],
+        help="Learning-rate schedule after warmup. Linear reaches zero at --steps.",
+    )
     parser.add_argument("--weight-decay", type=float, default=defaults["weight_decay"])
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument(
@@ -65,6 +71,12 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         type=float,
         default=defaults["lexical_row_sampling_weight"],
         help="Per-row weight for lexemes and morphemes relative to sentence weight 1.0.",
+    )
+    parser.add_argument(
+        "--single-word-row-sampling-weight",
+        type=float,
+        default=defaults["single_word_row_sampling_weight"],
+        help="Per-row weight for sentence rows with exactly one Formosan word. 1.0 leaves sampling unchanged.",
     )
     parser.add_argument(
         "--dialect-tag-dropout",
@@ -183,6 +195,8 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         raise SystemExit("--language-sampling-alpha must be between 0 and 1.")
     if not 0.0 < args.lexical_row_sampling_weight <= 1.0:
         raise SystemExit("--lexical-row-sampling-weight must be greater than 0 and at most 1.")
+    if not args.single_word_row_sampling_weight > 0.0:
+        raise SystemExit("--single-word-row-sampling-weight must be greater than 0.")
     if not 0.0 <= args.dialect_tag_dropout <= 1.0:
         raise SystemExit("--dialect-tag-dropout must be between 0 and 1.")
     if args.batch_size <= 0 or args.grad_accum_steps <= 0:

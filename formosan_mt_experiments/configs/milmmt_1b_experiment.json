@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "recipe_id": "milmmt46-1b-v1-directional-v6",
+  "recipe_id": "milmmt46-1b-v1-directional-v7",
   "model_family": "milmmt",
   "model_variant": "milmmt-1b",
   "corpus_pipeline_version": "formosan-mt-corpus-v3",
@@ -54,7 +54,7 @@
     "use_metadata": true
   },
   "comparison": {
-    "baseline_recipe_id": "nllb200-spm8k-directional-v9",
+    "baseline_recipe_id": "nllb200-spm8k-directional-v10",
     "budget_basis": "sample_presentations",
     "sample_presentations": 19200000,
     "claim_scope": "matched_data_exposure_not_parameter_or_flop_matched",
@@ -66,6 +66,7 @@
       "warmup_steps",
       "language_sampling_alpha",
       "lexical_row_sampling_weight",
+      "single_word_row_sampling_weight",
       "use_tags",
       "dialect_tag_dropout",
       "precision",
@@ -105,6 +106,7 @@
     "lr_scheduler": "inverse_sqrt",
     "language_sampling_alpha": 0.5,
     "lexical_row_sampling_weight": 0.25,
+    "single_word_row_sampling_weight": 1.0,
     "use_tags": true,
     "dialect_tag_dropout": 0.25,
     "precision": "bf16",

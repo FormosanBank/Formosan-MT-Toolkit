@@ -259,6 +259,8 @@ def render_card(
     )
     sampling_alpha = float(training.get("language_sampling_alpha", 1.0))
     lexical_weight = float(training.get("lexical_row_sampling_weight", 1.0))
+    single_word_weight = float(training.get("single_word_row_sampling_weight", 1.0))
+    lr_schedule = training.get("lr_scheduler", "constant")
     dialect_dropout = float(training.get("dialect_tag_dropout", 0.0))
     release_id = corpus_release_id(corpus)
     release_row = (
@@ -365,6 +367,8 @@ dataset and is not included with the weights.
 | Synthetic evaluation policy | `{split_policy.get('synthetic_eval_policy', 'not recorded')}` |
 | Language sampling alpha | {sampling_alpha:g} |
 | Sentence / lexical sampling weight | 1.0 / {lexical_weight:g} |
+| Single-word sentence row weight | {single_word_weight:g} |
+| Learning-rate schedule | {lr_schedule} |
 | Dialect-tag dropout | {dialect_dropout:.0%} |
 | Training budget | {int(training.get('steps', 0)):,} updates |
 | Effective batch size | {training['effective_batch_size']:,} |
@@ -590,6 +594,10 @@ def prepare_direction(
             "lexical_row_sampling_weight": profile["training_defaults"].get(
                 "lexical_row_sampling_weight"
             ),
+            "single_word_row_sampling_weight": profile["training_defaults"].get(
+                "single_word_row_sampling_weight"
+            ),
+            "lr_scheduler": profile["training_defaults"].get("lr_scheduler"),
             "dialect_tag_dropout": profile["training_defaults"].get(
                 "dialect_tag_dropout"
             ),
