@@ -34,7 +34,14 @@ from mt_common import (
     target_units,
     write_json,
 )
-from mt_metrics import bleu_tokenizer_for, length_bin, macro_average, sentence_statistics
+from mt_metrics import (
+    bleu_tokenizer_for,
+    finalize_hypotheses,
+    headline_metric,
+    length_bin,
+    macro_average,
+    sentence_statistics,
+)
 from split_similarity import character_ngrams
 
 # A gram is indexed only when it occurs in at most this share of a language's
@@ -170,6 +177,7 @@ def memory_predictions(
             hypotheses.append(match.target)
             matched_row_ids.append(match.row_id)
             similarities.append(match.similarity)
+    hypotheses = finalize_hypotheses(hypotheses, direction)
     if is_formosan_to_target(direction):
         source = evaluation["formosan_sentence"]
         reference = evaluation[target_col]
@@ -273,6 +281,7 @@ def main() -> None:
         "split": args.split,
         "samples": len(predictions),
         "bleu_tokenize": bleu_tokenize,
+        "headline_metric": headline_metric(args.direction),
         "global": {"samples": len(predictions), **statistics.score()},
         "macro_by_language": macro_average(statistics, predictions["lang_code"].tolist()),
         "by_language": {

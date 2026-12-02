@@ -411,7 +411,7 @@ weights.
 
 `evaluate_directional.py` evaluates the entire human test split. Default
 dialect tags are the headline score; oracle dialect tags are a separate
-diagnostic. Reports lead with chrF++ and include BLEU, chrF2, TER, sacreBLEU signatures,
+diagnostic. Reports lead with chrF++ (chrF2 for `f2zh`) and include BLEU, chrF2, TER, sacreBLEU signatures,
 exact/empty/length diagnostics, and language/source/dialect/length slices.
 They give the pooled score and the macro average over languages, each with a
 language-stratified bootstrap confidence interval. A source-balanced macro over

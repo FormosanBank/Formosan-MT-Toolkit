@@ -38,6 +38,8 @@ from mt_metrics import (
     SentenceStatistics,
     bleu_tokenizer_for,
     bootstrap_confidence_intervals,
+    finalize_hypotheses,
+    headline_metric,
     length_bin,
     long_sentence_report,
     macro_average,
@@ -276,15 +278,18 @@ def generate_mode(
             )
             for row in subset.to_dict(orient="records")
         ]
-        hypotheses.loc[subset.index] = generate(
-            tokenizer,
-            model,
-            source,
-            task=task,
-            device=device,
-            args=args,
-            description=f"{language} {args.direction} {mode}",
-            runtime=runtime,
+        hypotheses.loc[subset.index] = finalize_hypotheses(
+            generate(
+                tokenizer,
+                model,
+                source,
+                task=task,
+                device=device,
+                args=args,
+                description=f"{language} {args.direction} {mode}",
+                runtime=runtime,
+            ),
+            args.direction,
         )
     return hypotheses, fallback
 
@@ -631,6 +636,7 @@ def main() -> None:
         "direction": args.direction,
         "target_lang": args.target_lang,
         "bleu_tokenize": bleu_tokenize,
+        "headline_metric": headline_metric(args.direction),
         "lowercase_bleu": args.lowercase_bleu,
         "split": args.split,
         "samples": len(predictions),

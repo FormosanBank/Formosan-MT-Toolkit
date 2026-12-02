@@ -19,10 +19,13 @@ from compare_predictions import (
     paired_predictions,
 )
 from evaluate_directional import group_scores, score_predictions
+from formosan_mt_inference import restore_chinese_punctuation
 from mt_metrics import (
     METRIC_NAMES,
     bleu_tokenizer_for,
     bootstrap_confidence_intervals,
+    finalize_hypotheses,
+    headline_metric,
     macro_average,
     paired_bootstrap_comparison,
     score_translations,
@@ -66,6 +69,58 @@ def prediction_frame(
         },
         index=range(900, 900 + len(references)),
     )
+
+
+class HeadlineAndPunctuationTests(unittest.TestCase):
+    def test_headline_metric_depends_on_the_direction(self) -> None:
+        self.assertEqual(headline_metric("f2zh"), "chrF2")
+        for direction in ("f2en", "en2f", "zh2f"):
+            self.assertEqual(headline_metric(direction), "chrF++")
+
+    def test_punctuation_is_restored_next_to_cjk_text(self) -> None:
+        cases = {
+            "稻田,猴子?": "稻田，猴子？",
+            "他說:「你好」,我(們)去了...!;": "他說：「你好」，我（們）去了…！；",
+            "他说, 我們( 好) 你? !": "他说，我們（好）你？！",
+            "好,": "好，",
+            ",好": "，好",
+            "他說\"你好\"了。": "他說＂你好＂了。",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(restore_chinese_punctuation(text), expected)
+
+    def test_digits_latin_text_and_urls_are_left_alone(self) -> None:
+        for text in (
+            "1,000",
+            "3.5 and 10:30",
+            "Hello, world! (ok) \"quoted\" fine?",
+            "see http://example.com/a?id=1,2 now",
+            "價格1,000元",
+            "",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(restore_chinese_punctuation(text), text)
+
+    def test_spaces_next_to_cjk_go_but_latin_spacing_stays(self) -> None:
+        self.assertEqual(restore_chinese_punctuation("你好, world"), "你好， world")
+        self.assertEqual(restore_chinese_punctuation("ok, 你好"), "ok，你好")
+        self.assertEqual(restore_chinese_punctuation("再見 (abc) 好"), "再見（abc）好")
+
+    def test_full_width_text_is_unchanged_and_restoration_is_idempotent(self) -> None:
+        self.assertEqual(restore_chinese_punctuation("稻田，猴子？「好」（們）…"), "稻田，猴子？「好」（們）…")
+        rng = random.Random(3)
+        alphabet = list("好你a1 ,?!:;()\".") + ["...", '"']
+        for _ in range(3000):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 14)))
+            once = restore_chinese_punctuation(text)
+            self.assertEqual(restore_chinese_punctuation(once), once, text)
+
+    def test_only_chinese_output_is_restored(self) -> None:
+        hypotheses = ["稻田,猴子?"]
+        self.assertEqual(finalize_hypotheses(hypotheses, "f2zh"), ["稻田，猴子？"])
+        for direction in ("f2en", "en2f", "zh2f"):
+            self.assertEqual(finalize_hypotheses(hypotheses, direction), hypotheses)
 
 
 class SentenceStatisticsTests(unittest.TestCase):
@@ -399,12 +454,13 @@ class PredictionComparisonTests(unittest.TestCase):
         sources: list[str] | None = None,
         length_bins: list[str] | None = None,
         shuffle: bool = False,
+        direction: str = "f2en",
     ) -> Path:
         frame = pd.DataFrame(
             {
                 "row_id": [f"row-{index}" for index in range(len(references))],
                 "lang_code": [("ami", "tay")[index % 2] for index in range(len(references))],
-                "direction": "f2en",
+                "direction": direction,
                 "ref": references,
                 "hyp_default": references if hypotheses is None else hypotheses,
                 "source_corpus": ["ePark"] * len(references) if sources is None else sources,
@@ -455,7 +511,7 @@ class PredictionComparisonTests(unittest.TestCase):
             samples=100,
             seed=1,
         )
-        add_delta_labels(report, languages)
+        add_delta_labels(report, languages, "chrF++")
         table = format_report(report)
         self.assertIn("| chrF++ change |", table)
         self.assertTrue(table.splitlines()[2].endswith("| large |"))
@@ -528,6 +584,43 @@ class PredictionComparisonTests(unittest.TestCase):
             {"status": "empty", "length_bin": "033_plus", "segments": 0},
         )
         self.assertNotIn("Long sentences", format_report(report))
+
+    def test_f2zh_comparison_uses_chrf2_as_the_headline(self) -> None:
+        weak, references, _ = synthetic_corpus(110, 0.5, seed=26)
+        strong, _, _ = synthetic_corpus(110, 0.2, seed=26)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            baseline, system = paired_predictions(
+                self.write_predictions(directory, "b.csv", references, hypotheses=weak, direction="f2zh"),
+                self.write_predictions(directory, "s.csv", references, hypotheses=strong, direction="f2zh"),
+            )
+        report = compare_systems(baseline, system, lowercase=False, samples=40, seed=6)
+        self.assertEqual(report["headline_metric"], "chrF2")
+        self.assertIn("label", report["metrics"]["chrF2"])
+        self.assertNotIn("label", report["metrics"]["chrF++"])
+        header = format_report(report).splitlines()[0]
+        self.assertTrue(header.endswith("| chrF2 change |"))
+        self.assertEqual(
+            report["metrics"]["chrF2"]["label"],
+            delta_label(
+                report["metrics"]["chrF2"]["delta"],
+                report["metrics"]["chrF2"]["delta_lower"],
+                report["metrics"]["chrF2"]["delta_upper"],
+            ),
+        )
+
+    def test_other_directions_keep_chrf_plus_plus_as_the_headline(self) -> None:
+        hypotheses, references, _ = synthetic_corpus(40, 0.4, seed=27)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            baseline, system = paired_predictions(
+                self.write_predictions(directory, "b.csv", references),
+                self.write_predictions(directory, "s.csv", references, hypotheses=hypotheses),
+            )
+        report = compare_systems(baseline, system, lowercase=False, samples=20, seed=7)
+        self.assertEqual(report["headline_metric"], "chrF++")
+        self.assertIn("label", report["metrics"]["chrF++"])
+        self.assertNotIn("label", report["metrics"]["chrF2"])
 
 
 class BootstrapPredictionsTests(unittest.TestCase):
