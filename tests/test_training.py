@@ -337,4 +337,4 @@ class TokenizerSetupTests(unittest.TestCase):
         self.assertTrue(torch.equal(rows[4], torch.tensor([1.0, 1.0])))
         self.assertEqual(report["shared_tokens_realigned"], 5)
         self.assertEqual(report["new_piece_rows_initialized"], 1)
-        self.assertEqual(report["formosan_language_rows_seeded_from_english"], 1)
+        self.assertEqual(report["formosan_language_rows_seeded"], 1)
