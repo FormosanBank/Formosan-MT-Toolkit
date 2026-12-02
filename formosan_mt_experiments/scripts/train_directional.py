@@ -35,6 +35,7 @@ from training_data import (
 )
 from training_state import (
     build_run_contract,
+    build_scheduler,
     clone_model_checkpoint,
     keep_recent_checkpoint,
     metric_improved,
@@ -44,11 +45,7 @@ from training_state import (
     save_resume_checkpoint,
     write_or_verify_run_contract,
 )
-from transformers import (
-    Adafactor,
-    get_constant_schedule_with_warmup,
-    get_inverse_sqrt_schedule,
-)
+from transformers import Adafactor
 
 LOAD_DTYPES = {
     "bf16": torch.bfloat16,
@@ -233,10 +230,6 @@ def main() -> None:
             warmup_init=False,
             weight_decay=args.weight_decay,
         )
-        scheduler = get_constant_schedule_with_warmup(
-            optimizer,
-            num_warmup_steps=args.warmup_steps,
-        )
     else:
         optimizer_kwargs = {"fused": True} if fused_optimizer_active else {}
         optimizer = torch.optim.AdamW(
@@ -245,10 +238,7 @@ def main() -> None:
             weight_decay=args.weight_decay,
             **optimizer_kwargs,
         )
-        scheduler = get_inverse_sqrt_schedule(
-            optimizer,
-            num_warmup_steps=args.warmup_steps,
-        )
+    scheduler = build_scheduler(optimizer, args.lr_schedule, args.warmup_steps, args.steps)
     write_json(
         args.output_dir / "run_config.json",
         serializable_args

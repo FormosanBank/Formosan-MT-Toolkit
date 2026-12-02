@@ -480,19 +480,42 @@ def language_sampling_probs(counts: Mapping[str, int], alpha: float) -> dict[str
     return {k: v / total for k, v in weighted.items()}
 
 
+def single_word_mask(formosan_texts: Iterable[object]) -> list[bool]:
+    """Mark rows whose Formosan text has exactly one text unit."""
+    return [token_count(text) == 1 for text in formosan_texts]
+
+
 def row_type_sampling_probs(
     row_types: Iterable[object],
     lexical_weight: float,
+    formosan_texts: Iterable[object] | None = None,
+    single_word_weight: float = 1.0,
 ) -> list[float]:
-    """Return within-language row probabilities from explicit XML row types."""
+    """Return within-language row probabilities from row types and Formosan text.
+
+    Sentence rows whose Formosan text is one word get ``single_word_weight``.
+    The decision uses the row text only.
+    """
     if not 0.0 < lexical_weight <= 1.0:
         raise ValueError("lexical_weight must be greater than 0 and at most 1")
+    if not single_word_weight > 0.0:
+        raise ValueError("single_word_weight must be greater than 0")
     normalized = [str(value).strip().casefold() for value in row_types]
     supported = {"sentence", "lexeme", "morpheme"}
     unknown = sorted(set(normalized) - supported)
     if unknown:
         raise ValueError(f"unsupported row types: {unknown}")
-    weights = [lexical_weight if value in {"lexeme", "morpheme"} else 1.0 for value in normalized]
+    single = single_word_mask(formosan_texts) if formosan_texts is not None else [False] * len(normalized)
+    if len(single) != len(normalized):
+        raise ValueError("formosan_texts must match row_types in length")
+    weights = [
+        lexical_weight
+        if value in {"lexeme", "morpheme"}
+        else single_word_weight
+        if value == "sentence" and is_single
+        else 1.0
+        for value, is_single in zip(normalized, single, strict=True)
+    ]
     total = sum(weights)
     if total <= 0:
         raise ValueError("cannot sample an empty row collection")

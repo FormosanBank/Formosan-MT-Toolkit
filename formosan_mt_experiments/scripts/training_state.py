@@ -22,6 +22,22 @@ from experiment_config import (
     target_split_ratios,
 )
 from mt_common import write_json
+from transformers import (
+    get_constant_schedule_with_warmup,
+    get_inverse_sqrt_schedule,
+    get_linear_schedule_with_warmup,
+)
+
+
+def build_scheduler(optimizer, name: str, warmup_steps: int, total_steps: int):
+    """Warmup, then constant, linear decay to zero at total_steps, or inverse sqrt."""
+    if name == "constant":
+        return get_constant_schedule_with_warmup(optimizer, warmup_steps)
+    if name == "linear":
+        return get_linear_schedule_with_warmup(optimizer, warmup_steps, total_steps)
+    if name == "inverse_sqrt":
+        return get_inverse_sqrt_schedule(optimizer, warmup_steps)
+    raise ValueError(f"Unknown learning-rate schedule: {name}")
 
 
 def metric_value(metrics: dict, name: str) -> float:
