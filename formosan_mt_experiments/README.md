@@ -93,6 +93,14 @@ and target limits, learning rate `2e-5`, and validation chrF2 checkpoint
 selection. The larger profiles enable gradient checkpointing. The 3.3B
 checkpoint is the official model commonly shortened to "NLLB 3B."
 
+The 600M recipe is `nllb200-spm8k-directional-v10`. It differs from v9, used
+by the models published in August 2026, in four ways: the tokenizer adds
+missing target-text characters, Chinese output gets full-width punctuation
+back before scoring, `f2zh` reports chrF2 as its headline, and the last five
+evaluation checkpoints are kept for averaging. Training data, sampling, and
+optimization are unchanged. v9 and v10 scores are not directly comparable;
+score both systems on the same test rows with the same post-processing.
+
 NLLB generation starts the decoder with EOS and selects the target with
 `forced_bos_token_id`. `scripts/nllb_runtime.py` owns this runtime contract.
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "recipe_id": "nllb200-3.3b-spm8k-directional-v1",
+  "recipe_id": "nllb200-3.3b-spm8k-directional-v2",
   "model_family": "nllb",
   "model_variant": "nllb-3.3b",
   "corpus_pipeline_version": "formosan-mt-corpus-v3",
