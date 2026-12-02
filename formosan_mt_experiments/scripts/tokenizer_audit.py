@@ -85,6 +85,8 @@ def audit_tokenizer(
         long_word_count = 0
         unk_piece_count = 0
         unk_sentence_count = 0
+        target_unk_piece_count = 0
+        target_unk_sentence_count = 0
         total_sentences = 0
         total_chars = 0
         sentence_piece_counts: list[int] = []
@@ -102,6 +104,10 @@ def audit_tokenizer(
             target_piece_counts.append(len(target_ids))
             unk_piece_count += sum(1 for token_id in sentence_ids if token_id == tok.unk_token_id)
             unk_sentence_count += int(tok.unk_token_id in sentence_ids)
+            target_unk_piece_count += sum(
+                1 for token_id in target_ids if token_id == tok.unk_token_id
+            )
+            target_unk_sentence_count += int(tok.unk_token_id in target_ids)
             for word in sentence.split():
                 if not word:
                     continue
@@ -169,6 +175,10 @@ def audit_tokenizer(
                 "unk_pieces": int(unk_piece_count),
                 "pct_sentences_with_unk": float(
                     100.0 * unk_sentence_count / max(total_sentences, 1)
+                ),
+                "target_unk_pieces": int(target_unk_piece_count),
+                "pct_target_sentences_with_unk": float(
+                    100.0 * target_unk_sentence_count / max(total_sentences, 1)
                 ),
                 "unk_pieces_per_10k_words": float(10000.0 * unk_piece_count / max(word_count, 1)),
                 "training_sequence_tokens_median": training_distribution["median"],

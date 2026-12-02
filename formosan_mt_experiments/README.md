@@ -229,7 +229,12 @@ PROFILE="$EXP_DIR/configs/nllb_3_3b_experiment.json"
 
 The launcher queues two CPU validators, the profile's model setup, four
 trainers, and a `best/` checkpoint evaluation for each trainer. NLLB has one
-train-only SPM setup per target corpus; MiLMMT has one shared pinned base-model
+train-only SPM setup per target corpus (an 8k Formosan SPM merged into
+NLLB, plus every target-side character that NLLB maps to `<unk>` and that
+occurs at least `--min-char-frequency` times in training rows; new CJK
+characters start from the mean of existing CJK embeddings plus small noise,
+curly quotes from the ASCII quote; the manifest records target `<unk>`
+sentence counts before and after); MiLMMT has one shared pinned base-model
 snapshot. A fixed `RUN_STAMP` is idempotent: active or completed jobs are
 reused, while terminal failures are resubmitted. Training resumes only when
 corpus, code, profile, and setup hashes match.
