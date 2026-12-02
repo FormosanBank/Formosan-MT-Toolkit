@@ -235,7 +235,9 @@ def generate_batch(
     repetition_penalty: float,
     length_penalty: float,
     device: torch.device,
+    num_return_sequences: int = 1,
 ) -> list[str]:
+    """Decode a batch; with num_return_sequences above 1, each source's candidates are consecutive."""
     del task
     old_padding_side = tokenizer.padding_side
     old_truncation_side = tokenizer.truncation_side
@@ -266,6 +268,7 @@ def generate_batch(
         no_repeat_ngram_size=no_repeat_ngram_size,
         repetition_penalty=repetition_penalty,
         length_penalty=length_penalty,
+        num_return_sequences=num_return_sequences,
         eos_token_id=model.generation_config.eos_token_id,
         pad_token_id=tokenizer.pad_token_id,
         use_cache=True,

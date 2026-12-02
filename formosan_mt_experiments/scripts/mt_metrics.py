@@ -67,6 +67,21 @@ def finalize_hypotheses(hypotheses: Sequence[str], direction: str) -> list[str]:
     return [restore_chinese_punctuation(str(text)) for text in hypotheses]
 
 
+def mbr_select(candidates: Sequence[str]) -> str:
+    """Pick the candidate with the highest mean chrF2 against the other candidates.
+
+    Ties go to the earliest candidate, which is the best-scoring beam.
+    """
+    if len(candidates) < 2:
+        return str(candidates[0])
+    chrf = CHRF()
+    utilities = [
+        sum(chrf.sentence_score(str(candidate), [str(other)]).score for j, other in enumerate(candidates) if j != i)
+        for i, candidate in enumerate(candidates)
+    ]
+    return str(candidates[int(np.argmax(utilities))])
+
+
 @dataclass(frozen=True)
 class SentenceStatistics:
     """Sufficient statistics and diagnostics for one hypothesis set.

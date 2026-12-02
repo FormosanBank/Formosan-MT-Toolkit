@@ -254,7 +254,9 @@ def generate_batch(
     repetition_penalty: float,
     length_penalty: float,
     device: torch.device,
+    num_return_sequences: int = 1,
 ) -> list[str]:
+    """Decode a batch; with num_return_sequences above 1, each source's candidates are consecutive."""
     prepare_source(tokenizer, task)
     encoded = tokenizer(
         source_texts,
@@ -274,6 +276,7 @@ def generate_batch(
         no_repeat_ngram_size=no_repeat_ngram_size,
         repetition_penalty=repetition_penalty,
         length_penalty=length_penalty,
+        num_return_sequences=num_return_sequences,
         **generation_kwargs(tokenizer, task),
     )
     return tokenizer.batch_decode(generated, skip_special_tokens=True)
