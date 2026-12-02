@@ -69,7 +69,7 @@ def check_compatible(directories: list[Path]) -> list[dict]:
     if not contract:
         raise SystemExit(f"Checkpoint metadata has no run contract hash: {directories[0]}")
     reference = support_files(directories[0])
-    for directory, record in zip(directories[1:], metadata[1:]):
+    for directory, record in zip(directories[1:], metadata[1:], strict=True):
         if record.get("run_contract_sha256") != contract:
             raise SystemExit(f"Run contract differs from {directories[0]}: {directory}")
         if support_files(directory) != reference:
@@ -160,7 +160,7 @@ def average_checkpoints(directories: list[Path], output: Path) -> dict:
     result = {key: value for key, value in metadata[0].items() if key not in SOURCE_ONLY_FIELDS}
     result["kind"] = "averaged"
     result["sources"] = [
-        {"path": str(directory), "step": record.get("step")} for directory, record in zip(directories, metadata)
+        {"path": str(directory), "step": record.get("step")} for directory, record in zip(directories, metadata, strict=True)
     ]
     write_json(output / "experiment_metadata.json", result)
     return result
