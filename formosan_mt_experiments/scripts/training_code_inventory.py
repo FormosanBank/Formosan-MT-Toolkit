@@ -42,6 +42,7 @@ ACTIVE_EXPERIMENT_FILES = (
     "scripts/training_code_inventory.py",
     "scripts/training_data.py",
     "scripts/training_state.py",
+    "scripts/tune_decoding.py",
     "scripts/validation_policy.py",
     "scripts/validation_similarity.py",
     "scripts/validate_experiment.py",
@@ -51,6 +52,7 @@ ACTIVE_EXPERIMENT_FILES = (
     "slurm/setup_spm_sweep.sl",
     "slurm/submit_directional_experiment.sh",
     "slurm/train_directional.sl",
+    "slurm/tune_decoding.sl",
     "slurm/validate_corpus.sl",
 )
 

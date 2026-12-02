@@ -44,6 +44,7 @@ from mt_metrics import (
     long_sentence_report,
     macro_average,
     macro_report,
+    mbr_select,
     sentence_statistics,
 )
 from tqdm.auto import tqdm
@@ -116,6 +117,54 @@ def validate_evaluation_contract(
         "validation_report_sha256": sha256_file(args.validation_report),
         "run_contract_sha256": stable_hash(run_contract),
         "checkpoint_metadata_sha256": sha256_file(checkpoint_metadata_path),
+    }
+
+
+DECODING_FIXED_OPTIONS = (
+    "beam",
+    "max_length",
+    "max_new_tokens",
+    "min_new_tokens",
+    "no_repeat_ngram_size",
+    "repetition_penalty",
+)
+
+
+def fixed_decoding_options(args: argparse.Namespace) -> dict[str, object]:
+    """Decoding options that tuning holds constant."""
+    return {name: getattr(args, name) for name in DECODING_FIXED_OPTIONS}
+
+
+def apply_decoding_config(
+    args: argparse.Namespace,
+    profile: dict,
+    contract: dict[str, object],
+) -> dict[str, object]:
+    """Load validation-tuned decoding settings into args and describe them for the report."""
+    config = json.loads(args.decoding_config.read_text(encoding="utf-8"))
+    if config.get("kind") != "decoding_tuning" or config.get("complete") is not True:
+        raise SystemExit(f"Not a complete decoding tuning file: {args.decoding_config}")
+    if config.get("split") != "validate":
+        raise SystemExit("Decoding settings must be tuned on the validation split")
+    if config.get("direction") != args.direction:
+        raise SystemExit(f"Decoding config was tuned for {config.get('direction')}, not {args.direction}")
+    for key in ("input_sha256", "run_contract_sha256", "checkpoint_metadata_sha256"):
+        if config.get("contract", {}).get(key) != contract[key]:
+            raise SystemExit(f"Decoding config does not match this evaluation ({key} differs)")
+    if config.get("fixed_options") != fixed_decoding_options(args):
+        raise SystemExit("Decoding config was tuned with different fixed decoding options")
+    if args.length_penalty != profile["generation_defaults"]["length_penalty"]:
+        raise SystemExit("--length-penalty conflicts with --decoding-config; the config sets it")
+    chosen = config["chosen"]
+    args.length_penalty = chosen["length_penalty"]
+    args.mbr_candidates = chosen["mbr_candidates"]
+    return {
+        "source": "validation_tuned",
+        "config": str(args.decoding_config),
+        "config_sha256": sha256_file(args.decoding_config),
+        "tuned_split": config["split"],
+        "length_penalty": args.length_penalty,
+        "mbr_candidates": args.mbr_candidates,
     }
 
 
@@ -193,11 +242,13 @@ def generate(
     args: argparse.Namespace,
     description: str,
     runtime=nllb,
-) -> list[str]:
+) -> list[str] | list[list[str]]:
+    """Generate one output per text, or args.mbr_candidates beam candidates per text."""
+    candidates = args.mbr_candidates
     order = np.argsort([-len(text) for text in texts])
     restore = np.argsort(order)
     sorted_texts = [texts[index] for index in order]
-    outputs: list[str] = []
+    outputs: list = []
     progress = tqdm(
         total=len(texts),
         desc=description,
@@ -206,8 +257,7 @@ def generate(
     )
     for start in range(0, len(sorted_texts), args.batch_size):
         batch = sorted_texts[start : start + args.batch_size]
-        outputs.extend(
-            runtime.generate_batch(
+        generated = runtime.generate_batch(
                 model,
                 tokenizer,
                 batch,
@@ -215,13 +265,16 @@ def generate(
                 max_length=args.max_length,
                 max_new_tokens=args.max_new_tokens,
                 min_new_tokens=args.min_new_tokens,
-                num_beams=args.beam,
+                num_beams=max(args.beam, candidates),
                 no_repeat_ngram_size=args.no_repeat_ngram_size,
                 repetition_penalty=args.repetition_penalty,
                 length_penalty=args.length_penalty,
                 device=device,
+                num_return_sequences=candidates,
             )
-        )
+        if candidates > 1:
+            generated = [generated[i : i + candidates] for i in range(0, len(generated), candidates)]
+        outputs.extend(generated)
         progress.update(len(batch))
     progress.close()
     return [outputs[index] for index in restore]
@@ -278,19 +331,22 @@ def generate_mode(
             )
             for row in subset.to_dict(orient="records")
         ]
-        hypotheses.loc[subset.index] = finalize_hypotheses(
-            generate(
-                tokenizer,
-                model,
-                source,
-                task=task,
-                device=device,
-                args=args,
-                description=f"{language} {args.direction} {mode}",
-                runtime=runtime,
-            ),
-            args.direction,
+        generated = generate(
+            tokenizer,
+            model,
+            source,
+            task=task,
+            device=device,
+            args=args,
+            description=f"{language} {args.direction} {mode}",
+            runtime=runtime,
         )
+        if args.mbr_candidates > 1:
+            hypotheses.loc[subset.index] = [
+                mbr_select(finalize_hypotheses(candidates, args.direction)) for candidates in generated
+            ]
+        else:
+            hypotheses.loc[subset.index] = finalize_hypotheses(generated, args.direction)
     return hypotheses, fallback
 
 
@@ -375,7 +431,12 @@ def score_predictions(
     }
 
 
-def parse_args() -> tuple[argparse.Namespace, dict]:
+def parse_args(
+    extra_arguments=None,
+    *,
+    output_csv: bool = True,
+) -> tuple[argparse.Namespace, dict]:
+    """Parse evaluation options; tune_decoding.py adds its own through extra_arguments."""
     preliminary = argparse.ArgumentParser(add_help=False)
     preliminary.add_argument(
         "--profile",
@@ -392,7 +453,8 @@ def parse_args() -> tuple[argparse.Namespace, dict]:
     parser.add_argument("--corpus-manifest", type=Path, required=True)
     parser.add_argument("--validation-report", type=Path, required=True)
     parser.add_argument("--run-contract", type=Path, required=True)
-    parser.add_argument("--output-csv", type=Path, required=True)
+    if output_csv:
+        parser.add_argument("--output-csv", type=Path, required=True)
     parser.add_argument("--output-json", type=Path, required=True)
     parser.add_argument(
         "--target-lang",
@@ -467,6 +529,14 @@ def parse_args() -> tuple[argparse.Namespace, dict]:
         default=defaults["bootstrap_seed"],
     )
     parser.add_argument("--limit-per-lang", type=int, default=0)
+    parser.add_argument(
+        "--decoding-config",
+        type=Path,
+        help="Decoding settings chosen on validation data by tune_decoding.py.",
+    )
+    parser.set_defaults(mbr_candidates=1)
+    if extra_arguments is not None:
+        extra_arguments(parser)
     parser.add_argument("--lowercase-bleu", action="store_true")
     parser.add_argument(
         "--device",
@@ -486,9 +556,7 @@ def parse_args() -> tuple[argparse.Namespace, dict]:
     return args, profile
 
 
-def main() -> None:
-    args, profile = parse_args()
-    runtime = runtime_for(profile)
+def resolve_target(args: argparse.Namespace) -> None:
     args.target_lang = normalize_target_language(
         args.target_lang,
         args.target_col,
@@ -502,15 +570,10 @@ def main() -> None:
         != args.target_lang
     ):
         raise SystemExit(f"Direction {args.direction} does not target {args.target_lang}")
-    modes = [value.strip().lower() for value in args.metadata_modes.split(",") if value.strip()]
-    if not args.use_tags:
-        modes = ["default"]
-    if not modes or set(modes) - {"default", "oracle"}:
-        raise SystemExit("--metadata-modes must contain default and/or oracle")
-    if "default" not in modes:
-        raise SystemExit("Headline evaluation requires default metadata mode")
-    contract = validate_evaluation_contract(args, profile)
 
+
+def load_evaluation_rows(args: argparse.Namespace) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the full corpus and the checked rows of the requested split."""
     full = read_parallel_csv(
         args.input,
         target_col=args.target_col,
@@ -546,7 +609,10 @@ def main() -> None:
                 )
             ]
         ).sort_index()
+    return full, evaluation
 
+
+def load_model(args: argparse.Namespace, runtime) -> tuple[object, object, torch.device]:
     tokenizer = runtime.load_tokenizer(args.tokenizer)
     model = runtime.load_model(
         args.model,
@@ -559,6 +625,27 @@ def main() -> None:
         device_name = "cpu"
     device = torch.device(device_name)
     model.to(device).eval()
+    return tokenizer, model, device
+
+
+def main() -> None:
+    args, profile = parse_args()
+    runtime = runtime_for(profile)
+    resolve_target(args)
+    modes = [value.strip().lower() for value in args.metadata_modes.split(",") if value.strip()]
+    if not args.use_tags:
+        modes = ["default"]
+    if not modes or set(modes) - {"default", "oracle"}:
+        raise SystemExit("--metadata-modes must contain default and/or oracle")
+    if "default" not in modes:
+        raise SystemExit("Headline evaluation requires default metadata mode")
+    contract = validate_evaluation_contract(args, profile)
+    decoding = None
+    if args.decoding_config:
+        decoding = apply_decoding_config(args, profile, contract)
+
+    full, evaluation = load_evaluation_rows(args)
+    tokenizer, model, device = load_model(args, runtime)
 
     evaluation["_src_oov_rate"] = word_oov_rates(
         full,
@@ -642,6 +729,7 @@ def main() -> None:
         "samples": len(predictions),
         "headline_metadata_mode": "default",
         "metadata_fallbacks": metadata_fallbacks,
+        **({"decoding": decoding} if decoding else {}),
         **score_predictions(
             predictions,
             modes,
