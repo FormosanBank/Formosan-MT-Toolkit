@@ -118,6 +118,22 @@ during fine-tuning because the released model does not claim native Formosan
 support. The initial recipe intentionally omits metadata context and does not
 merge the NLLB SPM8k vocabulary.
 
+### Training Options
+
+Three options default to the baseline recipe, so baselines are unchanged. Each
+is meant to be tested alone after the baselines.
+
+| Option | Profile field | CLI / Slurm | Default |
+|---|---|---|---|
+| Learning-rate schedule: `constant`, `linear` (zero at `--steps`), `inverse_sqrt` | `training_defaults.lr_scheduler` | `--lr-schedule` / `LR_SCHEDULE` | `constant` for NLLB, `inverse_sqrt` for MiLMMT |
+| Weight for sentence rows whose Formosan text is one word (same word count as corpus statistics) | `training_defaults.single_word_row_sampling_weight` | `--single-word-row-sampling-weight` / `SINGLE_WORD_ROW_SAMPLING_WEIGHT` | `1.0` |
+| Base NLLB language code that seeds new Formosan codes (setup only) | `tokenizer.language_code_init_from` | `setup_formosan_nllb200.py --language-code-source` | `eng_Latn` |
+
+The values are recorded in `run_config.json`, the run contract (schedule and
+weight), the setup manifest (language code), and the model card. The learning
+rate schedule is architecture-specific, so it is not a matched field in the
+MiLMMT comparison. The single-word weight is matched.
+
 ### NLLB Comparison Contract
 
 The MiLMMT profile is tied to the production NLLB profile. Both receive at
