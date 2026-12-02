@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import shutil
 from pathlib import Path
 
@@ -102,6 +103,33 @@ def clone_model_checkpoint(source: Path, path: Path, metadata: dict) -> None:
     write_json(tmp / "experiment_metadata.json", metadata)
     shutil.rmtree(path, ignore_errors=True)
     tmp.replace(path)
+
+
+RECENT_DIR_PATTERN = re.compile(r"step-\d{6,}")
+
+
+def keep_recent_checkpoint(source: Path, recent_dir: Path, keep: int, step: int, metadata: dict) -> None:
+    """Hard-link the model files of `source` into recent_dir/step-N and prune older ones.
+
+    Only directories this function created (step-N with kind "recent" metadata)
+    are ever deleted. Repeating a step replaces its directory, so a resumed run
+    can call this again without duplicating anything.
+    """
+    if keep <= 0:
+        return
+    clone_model_checkpoint(source, recent_dir / f"step-{step:06d}", {**metadata, "step": step, "kind": "recent"})
+    kept = []
+    for path in recent_dir.iterdir():
+        if not (path.is_dir() and RECENT_DIR_PATTERN.fullmatch(path.name)):
+            continue
+        try:
+            kind = json.loads((path / "experiment_metadata.json").read_text(encoding="utf-8")).get("kind")
+        except (OSError, json.JSONDecodeError):
+            continue
+        if kind == "recent":
+            kept.append(path)
+    for path in sorted(kept, key=lambda item: int(item.name.removeprefix("step-")))[:-keep]:
+        shutil.rmtree(path)
 
 
 def restore_training_state(path: Path, optimizer, scheduler, scaler) -> dict:
