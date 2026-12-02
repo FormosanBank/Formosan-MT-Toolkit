@@ -222,6 +222,14 @@ class ExperimentManifestTests(unittest.TestCase):
         self.assertNotIn("<dom_", formosan_source)
         self.assertNotIn("normalize_formosan", major_source)
 
+    def test_only_chinese_target_examples_restore_punctuation(self) -> None:
+        chinese = nllb_usage(DIRECTIONS["f2zh"])
+        self.assertIn("import normalize_formosan, restore_chinese_punctuation", chinese)
+        self.assertIn("return restore_chinese_punctuation(tokenizer.batch_decode(", chinese)
+        self.assertNotIn("restore_chinese_punctuation", nllb_usage(DIRECTIONS["f2en"]))
+        self.assertNotIn("restore_chinese_punctuation", nllb_usage(DIRECTIONS["zh2f"]))
+        compile(chinese.removeprefix("```python\n").removesuffix("\n```"), "usage", "exec")
+
     def test_publication_card_records_release_and_hard_test_contract(self) -> None:
         profile = {
             "recipe_id": "nllb200-spm8k-directional-v3",
@@ -248,17 +256,19 @@ class ExperimentManifestTests(unittest.TestCase):
         }
         metrics = {
             "global": {
+                "chrF++": 24.0,
                 "BLEU": 9.1,
                 "chrF2": 27.2,
                 "TER": 90.3,
                 "empty_output_rate": 0.0,
                 "signatures": {
+                    "chrF++": "chrfpp-signature",
                     "BLEU": "bleu-signature",
                     "chrF2": "chrf-signature",
                     "TER": "ter-signature",
                 },
             },
-            "by_language": {"ami": {"samples": 100, "BLEU": 9.1, "chrF2": 27.2, "TER": 90.3}},
+            "by_language": {"ami": {"samples": 100, "chrF++": 24.0, "BLEU": 9.1, "chrF2": 27.2, "TER": 90.3}},
             "headline_metadata_mode": "default",
             "profile": {"sha256": "b" * 64},
         }

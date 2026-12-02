@@ -14,6 +14,7 @@ from pathlib import Path
 
 from experiment_config import load_profile, profile_record, sha256_file
 from mt_common import CODE_TO_LID, FORMOSAN_CODES
+from mt_metrics import METRIC_NAMES, headline_metric, is_chinese_output
 
 EXPERIMENT_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = EXPERIMENT_ROOT.parent
@@ -119,11 +120,17 @@ def nllb_usage(spec: Direction) -> str:
         source_lid = repr(major_lid)
         target_lid = "NLLB_LIDS[lang_code]"
         prefix = f"<to_{{lang_code}}> <src_{major_tag}>"
+    restores_punctuation = is_chinese_output(spec.code)
     normalization_import = (
-        "from formosan_mt_inference import normalize_formosan\n"
+        "from formosan_mt_inference import normalize_formosan"
+        + (", restore_chinese_punctuation" if restores_punctuation else "")
+        + "\n"
         if spec.code.startswith("f2")
         else ""
     )
+    decoded = "tokenizer.batch_decode(output, skip_special_tokens=True)[0]"
+    if restores_punctuation:
+        decoded = f"restore_chinese_punctuation({decoded})"
     normalization_line = (
         "    text = normalize_formosan(text, lang_code)\n"
         if spec.code.startswith("f2")
@@ -155,7 +162,7 @@ def translate(text, lang_code, dialect="default"):
         max_new_tokens=256,
         num_beams=4,
     )
-    return tokenizer.batch_decode(output, skip_special_tokens=True)[0]
+    return {decoded}
 
 print(translate({spec.source_example!r}, "ami"))
 ```"""
@@ -187,6 +194,14 @@ def corpus_release_id(corpus: dict) -> str | None:
         return None
 
 
+def metric_header(headline: str) -> str:
+    return " | ".join(f"{name} (headline)" if name == headline else name for name in METRIC_NAMES)
+
+
+def metric_cells(values: dict) -> str:
+    return " | ".join(f"{values[name]:.2f}" for name in METRIC_NAMES)
+
+
 def render_card(
     *,
     spec: Direction,
@@ -202,21 +217,28 @@ def render_card(
     usage = nllb_usage(spec).replace("REPLACE_MODEL_ID", repo_id)
     by_language = "\n".join(
         f"| `{code}` | {metrics['by_language'][code]['samples']:,} | "
-        f"{metrics['by_language'][code]['BLEU']:.2f} | "
-        f"{metrics['by_language'][code]['chrF2']:.2f} | "
-        f"{metrics['by_language'][code]['TER']:.2f} |"
+        f"{metric_cells(metrics['by_language'][code])} |"
         for code in FORMOSAN_CODES
         if code in metrics.get("by_language", {})
     )
     macro = metrics.get("macro_by_language") or {}
     macro_row = (
         f"| Hard test, macro average over {macro['groups']} languages | "
-        f"{macro['BLEU']:.2f} | {macro['chrF2']:.2f} | {macro['TER']:.2f} |\n"
+        f"{metric_cells(macro)} |\n"
         if macro
         else ""
     )
     validation = metadata.get("validation", {})
     selected = validation.get("generation", {}).get("global", {})
+    selected_cells = metric_cells({name: selected.get(name, float("nan")) for name in METRIC_NAMES})
+    headline = headline_metric(spec.code)
+    headline_note = (
+        " chrF++ adds word n-grams, and an unspaced Chinese sentence is about one"
+        " word, so chrF2 is the more informative score. Scores are computed after"
+        " restoring full-width Chinese punctuation, which the tokenizer turns into ASCII."
+        if headline == "chrF2"
+        else ""
+    )
     base = profile["base_model"]["name"]
     base_revision = profile["base_model"]["revision"]
     tokenizer_note = "Formosan-aware 8k SentencePiece extension"
@@ -301,6 +323,9 @@ model-index:
       name: sacreBLEU
       value: {global_metrics['BLEU']:.6f}
     - type: chrf
+      name: chrF++
+      value: {global_metrics['chrF++']:.6f}
+    - type: chrf
       name: chrF2
       value: {global_metrics['chrF2']:.6f}
     - type: ter
@@ -374,22 +399,25 @@ inferred domain metadata.
 | Test | {corpus['splits']['test']:,} |
 | Validate | {corpus['splits']['validate']:,} |
 
-| Scope | BLEU | chrF2 | TER |
-|---|---:|---:|---:|
-| Hard test | {global_metrics['BLEU']:.2f} | {global_metrics['chrF2']:.2f} | {global_metrics['TER']:.2f} |
-{macro_row}| Selection validation | {selected.get('BLEU', float('nan')):.2f} | {selected.get('chrF2', float('nan')):.2f} | {selected.get('TER', float('nan')):.2f} |
+The headline metric for this direction is {headline}.{headline_note}
+
+| Scope | {metric_header(headline)} |
+|---|---:|---:|---:|---:|
+| Hard test | {metric_cells(global_metrics)} |
+{macro_row}| Selection validation | {selected_cells} |
 
 Test empty-output rate: {global_metrics.get('empty_output_rate', 0.0):.4%}.
 {confidence_table}
 
 Metric signatures:
 
+- chrF++: `{global_metrics['signatures']['chrF++']}`
 - BLEU: `{global_metrics['signatures']['BLEU']}`
 - chrF2: `{global_metrics['signatures']['chrF2']}`
 - TER: `{global_metrics['signatures']['TER']}`
 
-| Language | Samples | BLEU | chrF2 | TER |
-|---|---:|---:|---:|---:|
+| Language | Samples | {metric_header(headline)} |
+|---|---:|---:|---:|---:|---:|
 {by_language}
 
 The corpus gate applies `{human_split or 'the recorded target-specific split'}`
