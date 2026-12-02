@@ -166,6 +166,20 @@ class MemoryPredictionTests(unittest.TestCase):
         self.assertEqual(row["ref"], "kapla miron tasu ona")
         self.assertEqual(row["hyp_default"], "kapla miron tasu")
 
+    def test_retrieved_chinese_is_restored_like_model_output(self) -> None:
+        train, evaluation = fixture_frames()
+        train.loc[train["row_id"].eq("tr-ami-4"), "chinese_sentence"] = "我們在這裡,工作?"
+        for direction, expected in (("f2zh", "我們在這裡，工作？"), ("f2en", "we are working here")):
+            predictions = memory_predictions(
+                train,
+                evaluation,
+                direction=direction,
+                source_col="formosan_sentence",
+                target_col="chinese_sentence" if direction == "f2zh" else "english_sentence",
+            )
+            row = predictions.loc[predictions["row_id"].eq("te-ami-2")].iloc[0]
+            self.assertEqual(row["hyp_default"], expected)
+
 
 class MemoryBaselineCliTests(unittest.TestCase):
     def run_baseline(

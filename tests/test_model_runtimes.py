@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import evaluate_directional
 import milmmt_runtime as milmmt
 import nllb_runtime as nllb
 import numpy as np
@@ -18,7 +19,7 @@ from train_directional import (
     compute_training_loss,
     training_source_texts,
 )
-from training_data import collate_encoded_batches
+from training_data import collate_encoded_batches, evaluate_generation
 from training_state import clone_model_checkpoint
 from validate_experiment import (
     validate_tags,
@@ -218,6 +219,61 @@ class NllbRuntimeTests(unittest.TestCase):
             ],
         )
         self.assertEqual(counts, {"dialect": 1})
+
+class ChinesePunctuationRestorationTests(unittest.TestCase):
+    """Chinese output is restored the same way in validation and evaluation."""
+
+    class FakeRuntime:
+        @staticmethod
+        def generate_batch(model, tokenizer, texts, task, **kwargs):
+            return ["稻田,猴子?"] * len(texts)
+
+    def validation_exact_match(self, direction: str) -> float:
+        frame = pd.DataFrame({"src_text": ["a b", "c d"], "tgt_text": ["稻田，猴子？"] * 2})
+        args = SimpleNamespace(
+            direction=direction,
+            eval_samples=0,
+            seed=1,
+            generation_batch_size=2,
+            max_length=32,
+            validation_max_new_tokens=16,
+            validation_beam=1,
+        )
+        model = SimpleNamespace(config=SimpleNamespace(use_cache=False), eval=lambda: None, train=lambda: None)
+        result = evaluate_generation(
+            model,
+            None,
+            {"ami": {"df": frame, "task": None}},
+            args,
+            torch.device("cpu"),
+            runtime=self.FakeRuntime,
+        )
+        return result["global"]["exact_match_rate"]
+
+    def test_validation_restores_punctuation_for_f2zh_only(self) -> None:
+        self.assertEqual(self.validation_exact_match("f2zh"), 1.0)
+        self.assertEqual(self.validation_exact_match("f2en"), 0.0)
+
+    def test_evaluation_restores_punctuation_for_f2zh_only(self) -> None:
+        evaluation = pd.DataFrame(
+            {"lang_code": ["ami", "ami"], "formosan_sentence": ["a b", "c d"], "chinese_sentence": ["x", "y"]}
+        )
+        args = SimpleNamespace(validate_tags=False, target_lang="chinese", target_col="chinese_sentence", use_tags=True)
+        runtime = SimpleNamespace(
+            task_spec=lambda *a, **k: None,
+            validate_task=lambda *a, **k: None,
+            format_source=lambda row, text, *a, **k: text,
+        )
+        for direction, expected in (("f2zh", "稻田，猴子？"), ("f2en", "稻田,猴子?")):
+            args.direction = direction
+            with (
+                mock.patch.object(evaluate_directional, "metadata_frame", return_value=(evaluation, {})),
+                mock.patch.object(evaluate_directional, "generate", return_value=["稻田,猴子?"] * 2),
+            ):
+                hypotheses, _ = evaluate_directional.generate_mode(
+                    evaluation, None, None, mode="default", device=torch.device("cpu"), args=args, runtime=runtime
+                )
+            self.assertEqual(hypotheses.tolist(), [expected] * 2, direction)
 
 
 class MilmmtRuntimeTests(unittest.TestCase):

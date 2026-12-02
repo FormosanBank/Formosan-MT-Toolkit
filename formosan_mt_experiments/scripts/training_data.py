@@ -15,7 +15,7 @@ from mt_common import (
     read_parallel_csv,
     row_type_sampling_probs,
 )
-from mt_metrics import bleu_tokenizer_for, score_translations
+from mt_metrics import bleu_tokenizer_for, finalize_hypotheses, score_translations
 
 
 def prepare_data(
@@ -411,6 +411,7 @@ def evaluate_generation(
                     device=device,
                 )
             )
+        sorted_hypotheses = finalize_hypotheses(sorted_hypotheses, args.direction)
         lang_hypotheses = [""] * len(df)
         for sorted_index, original_index in enumerate(order):
             lang_hypotheses[original_index] = sorted_hypotheses[sorted_index]
