@@ -17,6 +17,7 @@ ACTIVE_EXPERIMENT_FILES = (
     "configs/nllb_1_3b_experiment.json",
     "configs/nllb_3_3b_experiment.json",
     "configs/milmmt_1b_experiment.json",
+    "scripts/average_checkpoints.py",
     "scripts/bootstrap_predictions.py",
     "scripts/build_experiment_splits.py",
     "scripts/compare_predictions.py",

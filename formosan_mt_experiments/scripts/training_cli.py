@@ -99,6 +99,12 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         default=defaults["save_interval"],
         help="Checkpoint interval. Use 0 to keep only best/final.",
     )
+    parser.add_argument(
+        "--keep-recent-checkpoints",
+        type=int,
+        default=defaults["keep_recent_checkpoints"],
+        help="Model-only checkpoints kept from the last N evaluation steps, for averaging. 0 keeps none.",
+    )
     parser.add_argument("--eval-interval", type=int, default=defaults["generation_eval_interval"])
     parser.add_argument("--log-interval", type=int, default=defaults["log_interval"])
     parser.add_argument(
@@ -169,6 +175,8 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         raise SystemExit("--eval-interval must be positive because best-model selection requires validation.")
     if args.eval_samples <= 0:
         raise SystemExit("--eval-samples must be positive; use a bounded, fixed validation sample per language.")
+    if args.keep_recent_checkpoints < 0:
+        raise SystemExit("--keep-recent-checkpoints cannot be negative.")
     if args.early_stopping_patience < 0:
         raise SystemExit("--early-stopping-patience cannot be negative.")
     if not 0.0 <= args.language_sampling_alpha <= 1.0:
