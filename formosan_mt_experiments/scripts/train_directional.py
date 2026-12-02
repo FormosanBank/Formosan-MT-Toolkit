@@ -36,6 +36,7 @@ from training_data import (
 from training_state import (
     build_run_contract,
     clone_model_checkpoint,
+    keep_recent_checkpoint,
     metric_improved,
     metric_value,
     restore_training_state,
@@ -291,6 +292,14 @@ def main() -> None:
         best_step = restored.get("best_step")
         bad_evaluations = int(restored.get("bad_evaluations", 0))
         print(f"[resume] checkpoint={resume_path} next_step={start_step}")
+        # A preemption after the resume save but before the keep step would otherwise lose this one.
+        keep_recent_checkpoint(
+            resume_path,
+            args.output_dir / "recent",
+            args.keep_recent_checkpoints,
+            resume_step,
+            {**checkpoint_contract, "direction": args.direction, "run_contract_sha256": contract_sha256},
+        )
     interval_loss = torch.zeros((), device=device)
     interval_tokens = 0
     interval_metadata_dropout = {"dialect": 0}
@@ -465,6 +474,13 @@ def main() -> None:
                     },
                 )
                 resume_step = step
+                keep_recent_checkpoint(
+                    args.output_dir / "resume",
+                    args.output_dir / "recent",
+                    args.keep_recent_checkpoints,
+                    step,
+                    {**checkpoint_contract, "direction": args.direction, "run_contract_sha256": contract_sha256},
+                )
                 if improved:
                     clone_model_checkpoint(
                         args.output_dir / "resume",

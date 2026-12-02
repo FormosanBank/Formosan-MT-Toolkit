@@ -113,6 +113,7 @@
     "fused_optimizer": true,
     "label_smoothing": 0.0,
     "save_interval": 0,
+    "keep_recent_checkpoints": 5,
     "log_interval": 500,
     "generation_eval_interval": 10000,
     "generation_eval_samples_per_language": 128,

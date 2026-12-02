@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import unicodedata
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 import pandas as pd
@@ -112,10 +113,53 @@ def train_auxiliary_spm(
     prefix.with_suffix(".vocab").unlink(missing_ok=True)
 
 
+QUOTE_TO_ASCII = {"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"}
+EMBEDDING_SEED = 13
+
+
+def select_target_characters(
+    texts: Iterable[object],
+    sp_model: spm.SentencePieceProcessor,
+    *,
+    min_frequency: int,
+) -> list[str]:
+    """Characters the base model maps to <unk> and that occur often enough.
+
+    Characters are compared after the model's own normalization, so a
+    full-width letter counts as its NFKC form.
+    """
+    raw_counts: Counter[str] = Counter()
+    for text in texts:
+        raw_counts.update(
+            character for character in str(text) if not character.isspace()
+        )
+    counts: Counter[str] = Counter()
+    for character, count in raw_counts.items():
+        for normalized in sp_model.normalize(character):
+            if not normalized.isspace():
+                counts[normalized] += count
+    return sorted(
+        character
+        for character, count in counts.items()
+        if count >= min_frequency
+        and sp_model.piece_to_id(character) == sp_model.unk_id()
+    )
+
+
+def count_sentences_with_unk(
+    texts: Iterable[object],
+    sp_model: spm.SentencePieceProcessor,
+) -> int:
+    unk_id = sp_model.unk_id()
+    encoded = sp_model.encode([str(text) for text in texts])
+    return sum(unk_id in ids for ids in encoded)
+
+
 def merge_sentencepiece(
     tokenizer: NllbTokenizer,
     auxiliary_model: Path,
     output_model: Path,
+    target_characters: Iterable[str] = (),
 ) -> int:
     base = sentencepiece_model_pb2.ModelProto()
     base.ParseFromString(tokenizer.sp_model.serialized_model_proto())
@@ -124,6 +168,17 @@ def merge_sentencepiece(
     existing = {piece.piece for piece in base.pieces}
     minimum_score = min(piece.score for piece in base.pieces)
     added = 0
+    # In a BPE model a character piece is used whenever no merge covers it,
+    # so the score only needs to stay below every base merge.
+    for character in target_characters:
+        if character in existing:
+            continue
+        new_piece = base.pieces.add()
+        new_piece.piece = character
+        new_piece.score = minimum_score
+        new_piece.type = 1
+        existing.add(character)
+        added += 1
     for piece in auxiliary.pieces:
         if getattr(piece, "type", 1) != 1 or piece.piece in existing:
             continue
@@ -179,11 +234,34 @@ def source_piece_ids(
     ] or [int(tokenizer.unk_token_id)]
 
 
+def is_cjk_character(token: str) -> bool:
+    return len(token) == 1 and unicodedata.name(token, "").startswith(
+        "CJK UNIFIED IDEOGRAPH"
+    )
+
+
+def noisy_mean_sampler(rows: torch.Tensor, generator: torch.Generator):
+    """Return a function giving the mean of rows plus small noise.
+
+    The statistics are computed once; each call draws new noise, so new rows
+    do not start identical.
+    """
+    mean = rows.float().mean(dim=0)
+    scale = rows.float().std(dim=0).clamp_min(1e-6) * 0.01
+
+    def sample() -> torch.Tensor:
+        noise = torch.randn(mean.shape[0], generator=generator) * scale
+        return (mean + noise).to(rows.dtype)
+
+    return sample
+
+
 def realign_embeddings(
     model,
     old_tokenizer: NllbTokenizer,
     new_tokenizer: NllbTokenizer,
     language_codes: set[str],
+    target_characters: Iterable[str] = (),
 ) -> dict[str, int]:
     old_vocab = old_tokenizer.get_vocab()
     new_vocab = new_tokenizer.get_vocab()
@@ -194,6 +272,18 @@ def realign_embeddings(
     initialized = 0
     seeded_languages = 0
     english_id = old_vocab["eng_Latn"]
+    target_set = set(target_characters)
+    generator = torch.Generator().manual_seed(EMBEDDING_SEED)
+    cjk_ids = [
+        index for token, index in old_vocab.items() if is_cjk_character(token)
+    ]
+    any_row = noisy_mean_sampler(old_embeddings, generator)
+    cjk_row = (
+        noisy_mean_sampler(old_embeddings[cjk_ids], generator)
+        if cjk_ids
+        else any_row
+    )
+    characters_initialized = 0
     with torch.no_grad():
         for token, new_id in new_vocab.items():
             if token in old_vocab:
@@ -202,6 +292,16 @@ def realign_embeddings(
             elif token in language_codes:
                 embeddings[new_id] = old_embeddings[english_id]
                 seeded_languages += 1
+            elif token in target_set:
+                ascii_quote = QUOTE_TO_ASCII.get(token)
+                if ascii_quote is not None:
+                    ids = source_piece_ids(old_tokenizer, ascii_quote)
+                    embeddings[new_id] = old_embeddings[ids].mean(dim=0)
+                elif is_cjk_character(token):
+                    embeddings[new_id] = cjk_row()
+                else:
+                    embeddings[new_id] = any_row()
+                characters_initialized += 1
             else:
                 ids = source_piece_ids(old_tokenizer, token)
                 embeddings[new_id] = old_embeddings[ids].mean(dim=0)
@@ -210,6 +310,7 @@ def realign_embeddings(
     return {
         "shared_tokens_realigned": copied,
         "new_piece_rows_initialized": initialized,
+        "target_character_rows_initialized": characters_initialized,
         "formosan_language_rows_seeded_from_english": seeded_languages,
     }
 
@@ -309,11 +410,26 @@ def main() -> None:
             revision=base_revision,
             low_cpu_mem_usage=True,
         )
+        target_texts = [
+            clean_training_text(value) for value in train[args.target_col]
+        ]
+        target_characters = select_target_characters(
+            target_texts,
+            base_tokenizer.sp_model,
+            min_frequency=args.min_char_frequency,
+        )
         merged = temporary_dir / "merged.model"
         added_pieces = merge_sentencepiece(
             base_tokenizer,
             auxiliary,
             merged,
+            target_characters,
+        )
+        unk_before = count_sentences_with_unk(
+            target_texts, base_tokenizer.sp_model
+        )
+        unk_after = count_sentences_with_unk(
+            target_texts, spm.SentencePieceProcessor(model_file=str(merged))
         )
         tokenizer = rebuild_tokenizer(
             base_tokenizer,
@@ -325,6 +441,7 @@ def main() -> None:
             base_tokenizer,
             tokenizer,
             set(language_codes),
+            target_characters,
         )
 
     model.config.decoder_start_token_id = tokenizer.eos_token_id
@@ -372,7 +489,10 @@ def main() -> None:
             "rows": len(train),
             "split": "train",
             "target_column": args.target_col,
-            "tokenizer_training_columns": ["formosan_sentence"],
+            "tokenizer_training_columns": [
+                "formosan_sentence",
+                args.target_col,
+            ],
         },
         "base_model": {
             "name": base_model,
@@ -382,6 +502,10 @@ def main() -> None:
             "vocab_size": len(tokenizer),
             "auxiliary_spm_vocab": args.spm_vocab,
             "added_spm_pieces": added_pieces,
+            "target_characters_added": len(target_characters),
+            "target_sentences": len(target_texts),
+            "target_sentences_with_unk_before": unk_before,
+            "target_sentences_with_unk_after": unk_after,
             "minimum_character_frequency": args.min_char_frequency,
             "languages": languages,
             "language_codes": language_codes,

@@ -103,6 +103,7 @@ add_override LANGUAGE_SAMPLING_ALPHA --language-sampling-alpha
 add_override LEXICAL_ROW_SAMPLING_WEIGHT --lexical-row-sampling-weight
 add_override SEED --seed
 add_override SAVE_INTERVAL --save-interval
+add_override KEEP_RECENT_CHECKPOINTS --keep-recent-checkpoints
 add_override EVAL_INTERVAL --eval-interval
 add_override LOG_INTERVAL --log-interval
 add_override EVAL_SAMPLES --eval-samples

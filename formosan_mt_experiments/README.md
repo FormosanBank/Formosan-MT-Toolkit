@@ -229,7 +229,12 @@ PROFILE="$EXP_DIR/configs/nllb_3_3b_experiment.json"
 
 The launcher queues two CPU validators, the profile's model setup, four
 trainers, and a `best/` checkpoint evaluation for each trainer. NLLB has one
-train-only SPM setup per target corpus; MiLMMT has one shared pinned base-model
+train-only SPM setup per target corpus (an 8k Formosan SPM merged into
+NLLB, plus every target-side character that NLLB maps to `<unk>` and that
+occurs at least `--min-char-frequency` times in training rows; new CJK
+characters start from the mean of existing CJK embeddings plus small noise,
+curly quotes from the ASCII quote; the manifest records target `<unk>`
+sentence counts before and after); MiLMMT has one shared pinned base-model
 snapshot. A fixed `RUN_STAMP` is idempotent: active or completed jobs are
 reused, while terminal failures are resubmitted. Training resumes only when
 corpus, code, profile, and setup hashes match.
@@ -257,6 +262,29 @@ retains deployable `best/` and `final/` directories. The default Slurm flight
 evaluates only the validation-selected `best/` checkpoint with realistic
 default metadata. Set `EVAL_CHECKPOINTS="best final"` or
 `METADATA_MODES="default,oracle"` only for a specific ablation.
+
+Each validation also keeps a model-only copy in `recent/step-N/` (no optimizer
+state), hard-linked from `resume/` so weights are written once. Only the last
+`keep_recent_checkpoints` (5 in every profile; `KEEP_RECENT_CHECKPOINTS` in
+Slurm, 0 to turn off) are kept; older ones are deleted, and only `step-N`
+directories with `recent` metadata are ever pruned. A resumed run re-keeps its
+resume step, so a preemption loses none. `save_interval` is separate and still
+writes permanent full checkpoints under `checkpoints/`. Each kept checkpoint
+holds its own copy of the weights, so budget about five checkpoint sizes of
+disk (a few GB each at 600M parameters, about 13 GB at 3.3B in fp32).
+
+To average, pass the kept directories, then evaluate the result as a normal
+checkpoint:
+
+```bash
+python scripts/average_checkpoints.py RUN/recent/step-* --output RUN/averaged
+```
+
+It refuses checkpoints with different run contracts, tokenizer or config
+files, averages floating-point weights in float32, and records the sources and
+their steps in `experiment_metadata.json`. Choose between `averaged/` and
+`best/` on validation only (score both on the validation sample, as training
+does), then run the test evaluation once on the chosen one.
 
 Predictions are written as soon as generation finishes. Scoring then tokenizes
 each sentence once and keeps its chrF++, BLEU, and TER counts, so every slice
@@ -404,6 +432,7 @@ they know, and use at least two annotators per language when possible.
 | `setup_milmmt.py` | Pinned MiLMMT snapshot verification. |
 | `milmmt_runtime.py` | MiLMMT prompts, causal loss, and generation. |
 | `train_directional.py` | Sampling, optimization, validation, and resume. |
+| `average_checkpoints.py` | Averages kept checkpoints into one loadable checkpoint. |
 | `evaluate_directional.py` | Selected-checkpoint test evaluation. |
 | `memory_baseline.py` | Nearest-training-source retrieval baseline. |
 | `mt_metrics.py` | Sentence statistics, chrF++, BLEU, chrF2, TER, intervals, and paired tests. |
