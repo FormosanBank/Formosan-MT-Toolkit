@@ -178,6 +178,30 @@ class SourceMixTests(unittest.TestCase):
         self.assertEqual(targets[("ami", "SourceA")], (360, 180))
         self.assertEqual(targets[("ami", "SourceB")], (40, 20))
 
+    def test_capped_totals_survive_similarity_filtering(self) -> None:
+        # 1,000 human pairs want 300 evaluation rows, but only 300 sentences
+        # are eligible, so the cap sizes evaluation at 90% of them. Losing a
+        # few candidates to similarity filtering must keep those totals.
+        frame = pd.DataFrame({"lang_code": "pwn", "_source_corpus": "SourceA", "pivot_origin": "original"}, index=range(1000))
+        eligible = pd.Series([True] * 300 + [False] * 700)
+        _, language_targets = source_stratum_targets(
+            frame, eligible, test_ratio=0.2, val_ratio=0.1, min_test_rows=0, min_validate_rows=0
+        )
+        self.assertEqual(language_targets, {"pwn": (180, 90)})
+        filtered = eligible.copy()
+        filtered.iloc[:20] = False
+        _, kept = source_stratum_targets(
+            frame, filtered, test_ratio=0.2, val_ratio=0.1, min_test_rows=0, min_validate_rows=0,
+            language_totals=language_targets,
+        )
+        self.assertEqual(kept, language_targets)
+        filtered.iloc[:40] = False
+        with self.assertRaises(SystemExit):
+            source_stratum_targets(
+                frame, filtered, test_ratio=0.2, val_ratio=0.1, min_test_rows=0, min_validate_rows=0,
+                language_totals=language_targets,
+            )
+
 
 class LengthBalanceGateTests(unittest.TestCase):
     @staticmethod

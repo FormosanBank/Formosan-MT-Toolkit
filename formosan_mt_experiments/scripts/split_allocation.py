@@ -325,10 +325,16 @@ def source_stratum_targets(
     val_ratio: float,
     min_test_rows: int,
     min_validate_rows: int,
+    language_totals: dict[str, tuple[int, int]] | None = None,
 ) -> tuple[
     dict[tuple[str, str], tuple[int, int]],
     dict[str, tuple[int, int]],
 ]:
+    """Apportion each language's test and validation rows across sources.
+
+    Pass ``language_totals`` to keep totals already sized from the full
+    candidate pool, so later filtering only has to leave enough candidates.
+    """
     targets: dict[tuple[str, str], tuple[int, int]] = {}
     language_targets: dict[str, tuple[int, int]] = {}
     for language, language_frame in frame.groupby("lang_code", sort=True):
@@ -343,17 +349,26 @@ def source_stratum_targets(
             str(source): len(group)
             for source, group in eligible.groupby("_source_corpus", sort=True)
         }
-        try:
-            test_total, validate_total = split_targets(
-                len(human_frame),
-                len(eligible),
-                test_ratio,
-                val_ratio,
-                min_test_rows,
-                min_validate_rows,
-            )
-        except ValueError as exc:
-            raise SystemExit(f"{language_key}: {exc}") from exc
+        if language_totals is not None:
+            test_total, validate_total = language_totals[language_key]
+            if len(eligible) < test_total + validate_total:
+                raise SystemExit(
+                    f"{language_key}: similarity filtering left {len(eligible):,} "
+                    f"eligible sentences for {test_total + validate_total:,} "
+                    "evaluation rows"
+                )
+        else:
+            try:
+                test_total, validate_total = split_targets(
+                    len(human_frame),
+                    len(eligible),
+                    test_ratio,
+                    val_ratio,
+                    min_test_rows,
+                    min_validate_rows,
+                )
+            except ValueError as exc:
+                raise SystemExit(f"{language_key}: {exc}") from exc
         language_targets[language_key] = (test_total, validate_total)
         evaluation_by_source = weighted_apportioned_counts(
             source_rows,
