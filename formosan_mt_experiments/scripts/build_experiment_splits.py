@@ -399,19 +399,15 @@ def build_hard_split(
     near_iterations: list[dict[str, int]] = []
     max_iterations = int(group_ids.nunique()) + 1
     for _ in range(max_iterations):
-        source_targets, current_targets = source_stratum_targets(
+        source_targets, _ = source_stratum_targets(
             frame,
             effective_candidate_mask,
             test_ratio=test_ratio,
             val_ratio=val_ratio,
             min_test_rows=min_test_rows,
             min_validate_rows=min_validate_rows,
+            language_totals=targets,
         )
-        if current_targets != targets:
-            raise SystemExit(
-                "Similarity filtering left insufficient eligible rows for "
-                "the human-corpus language targets"
-            )
         for group_id in set(assignments) - registry_groups:
             assignments.pop(group_id)
         fill_assignments(
