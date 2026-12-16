@@ -8,6 +8,12 @@ PROJECT_DATA="${PROJECT_DATA:-${EXP_DIR}/data/corpora}"
 : "${CORPUS_NAME:?Set CORPUS_NAME to public_no_bible or private_no_bible}"
 PROFILE="${PROFILE:-${EXP_DIR}/configs/default_experiment.json}"
 
+# The manifest step at the end needs the training env. Check it before any job is queued.
+PYTHONPATH="${EXP_DIR}/scripts" python -c "import write_submission_manifest" 2>/dev/null || {
+  echo "python ($(command -v python)) cannot load the toolkit; activate the training env first" >&2
+  exit 1
+}
+
 readarray -t profile_values < <(
   python - "${PROFILE}" <<'PY'
 import json
@@ -34,7 +40,9 @@ case "${MODEL_VARIANT}" in
   nllb-600m)
     PROFILE_SETUP_TIME="12:00:00"
     PROFILE_SETUP_MEM="128G"
-    PROFILE_GPU_CONSTRAINT="vr40g|vr80g|vr144g"
+    # Training at batch 32 needs about 54 GB and runs out of memory on 40-48 GB cards.
+    PROFILE_GPU_CONSTRAINT="vr80g|vr144g"
+    PROFILE_EVAL_CONSTRAINT="vr40g|vr80g|vr144g"
     PROFILE_TRAIN_MEM="128G"
     PROFILE_EVAL_TIME="08:00:00"
     PROFILE_EVAL_BATCH="16"
@@ -68,6 +76,7 @@ case "${MODEL_VARIANT}" in
     exit 1
     ;;
 esac
+PROFILE_EVAL_CONSTRAINT="${PROFILE_EVAL_CONSTRAINT:-${PROFILE_GPU_CONSTRAINT}}"
 
 DATA_DIR="${DATA_DIR:-${SCRATCH}/formosan_mt_experiments/data/${CORPUS_NAME}}"
 RUNS_DIR="${RUNS_DIR:-${SCRATCH}/formosan_mt_experiments/runs/${CORPUS_NAME}}"
@@ -388,7 +397,7 @@ submit_direction() {
       --partition="${EVAL_PARTITION:-medium}"
       --time="${EVAL_TIME:-${PROFILE_EVAL_TIME}}"
       --gres="${EVAL_GRES:-gpu:1}"
-      --constraint="${EVAL_CONSTRAINT:-${default_constraint}}"
+      --constraint="${EVAL_CONSTRAINT:-${PROFILE_EVAL_CONSTRAINT}}"
       --cpus-per-task="${EVAL_CPUS:-8}"
       --mem="${EVAL_MEM:-${default_mem}}"
     )
