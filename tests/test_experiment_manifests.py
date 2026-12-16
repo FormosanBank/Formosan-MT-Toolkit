@@ -122,6 +122,19 @@ class ExperimentManifestTests(unittest.TestCase):
         self.assertIn('PROFILE_GPU_CONSTRAINT="vr144g"', submitter)
         self.assertIn("BOOTSTRAP_SAMPLES=${BOOTSTRAP_SAMPLES:-1000}", submitter)
 
+    def test_jobs_reset_inherited_conda_state_before_activation(self) -> None:
+        for script in sorted((ROOT / "formosan_mt_experiments/slurm").glob("*.sl")):
+            text = script.read_text(encoding="utf-8")
+            with self.subTest(script=script.name):
+                self.assertLess(text.index("unset CONDA_SHLVL"), text.index("conda activate formosan_mt"))
+        submitter = (ROOT / "formosan_mt_experiments/slurm/submit_directional_experiment.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertLess(
+            submitter.index('python -c "import write_submission_manifest"'),
+            submitter.index("sbatch --parsable"),
+        )
+
     def test_full_evaluation_defaults_are_resource_conservative(self) -> None:
         defaults = load_profile(DEFAULT_PROFILE)["generation_defaults"]
         self.assertEqual(defaults["metadata_modes"], ["default"])

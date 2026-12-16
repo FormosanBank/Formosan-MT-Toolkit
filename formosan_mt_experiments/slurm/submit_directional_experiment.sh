@@ -8,6 +8,12 @@ PROJECT_DATA="${PROJECT_DATA:-${EXP_DIR}/data/corpora}"
 : "${CORPUS_NAME:?Set CORPUS_NAME to public_no_bible or private_no_bible}"
 PROFILE="${PROFILE:-${EXP_DIR}/configs/default_experiment.json}"
 
+# The manifest step at the end needs the training env. Check it before any job is queued.
+PYTHONPATH="${EXP_DIR}/scripts" python -c "import write_submission_manifest" 2>/dev/null || {
+  echo "python ($(command -v python)) cannot load the toolkit; activate the training env first" >&2
+  exit 1
+}
+
 readarray -t profile_values < <(
   python - "${PROFILE}" <<'PY'
 import json
