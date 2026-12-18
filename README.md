@@ -230,6 +230,8 @@ defaults. See [Experiment Training](formosan_mt_experiments/README.md).
 
 Corpus rows, downloaded XML, credentials, paid caches, private repository
 inventories, model files, and run outputs are intentionally not versioned.
+The Hugging Face Space [FormosanBank/formosan-mt](https://huggingface.co/spaces/FormosanBank/formosan-mt) is built from `space/`. Deploy it with `hf upload FormosanBank/formosan-mt space . --repo-type space` after the four models are published.
+
 Run `python scripts/check_public_release.py` before publishing. The full policy
 is in [Public Data Policy](docs/DATA_POLICY.md).
 
