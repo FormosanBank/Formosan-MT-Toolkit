@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -333,6 +335,37 @@ class ExperimentManifestTests(unittest.TestCase):
         self.assertIn("| Formosan to English | **this model** |", card)
         self.assertIn("snapshot_download(model_id", card)
         self.assertNotIn("snapshot_download", nllb_usage(DIRECTIONS["en2f"]))
+
+    def test_inference_helper_finds_its_profile_through_cache_symlinks(self) -> None:
+        sources = {
+            "formosan_mt_inference.py": ROOT / "formosan_mt_experiments/scripts/formosan_mt_inference.py",
+            "mt_standardization.py": ROOT / "scripts/local/mt_standardization.py",
+            "mt_standardization_profile.json": ROOT / "config/mt_standardization.json",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            blobs, snapshot = Path(tmp, "blobs"), Path(tmp, "snapshots", "abc")
+            blobs.mkdir()
+            snapshot.mkdir(parents=True)
+            for index, (name, source) in enumerate(sources.items()):
+                blob = blobs / str(index)
+                blob.write_bytes(source.read_bytes())
+                (snapshot / name).symlink_to(blob)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from formosan_mt_inference import normalize_formosan; "
+                    "print(normalize_formosan(\"Pa'araw cingra.\", 'ami'))",
+                    str(snapshot),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.strip())
 
     def test_publication_names_keep_600m_compatibility_and_isolate_larger_models(self) -> None:
         profiles = {
