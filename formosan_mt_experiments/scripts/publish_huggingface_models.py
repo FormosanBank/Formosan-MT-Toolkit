@@ -131,7 +131,7 @@ def nllb_usage(spec: Direction) -> str:
         "\n# Formosan input is normalized with the helper shipped in this repo.\n"
         "sys.path.insert(0, snapshot_download(model_id, allow_patterns=[\"*.py\", "
         "\"mt_standardization_profile.json\"]))\n"
-        f"from formosan_mt_inference import {helper_names}  # noqa: E402\n"
+        f"from formosan_mt_inference import {helper_names}  # noqa: E402\n\n"
         if spec.code.startswith("f2")
         else ""
     )
