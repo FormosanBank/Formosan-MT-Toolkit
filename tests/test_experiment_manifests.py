@@ -328,6 +328,11 @@ class ExperimentManifestTests(unittest.TestCase):
         self.assertIn("FormosanBank/formosan-mt-private", card)
         self.assertIn("`20260809-210523`", card)
         self.assertIn("nllb-200", card)
+        self.assertIn("Amis (`ami`)", card)
+        self.assertIn("(https://huggingface.co/FormosanBank/nllb200-zh-formosan-spm8k)", card)
+        self.assertIn("| Formosan to English | **this model** |", card)
+        self.assertIn("snapshot_download(model_id", card)
+        self.assertNotIn("snapshot_download", nllb_usage(DIRECTIONS["en2f"]))
 
     def test_publication_names_keep_600m_compatibility_and_isolate_larger_models(self) -> None:
         profiles = {
