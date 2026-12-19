@@ -47,7 +47,7 @@ NLLB_REPO_STEMS = {
     "zh2f": "zh-formosan-spm8k",
 }
 
-SPACE_URL = "https://huggingface.co/spaces/FormosanBank/formosan-mt"
+SPACE_URL = "https://huggingface.co/spaces/hunterschep/formosan-mt"
 
 NLLB_REPO_PREFIXES = {
     "nllb-600m": "nllb200",

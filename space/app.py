@@ -1,13 +1,14 @@
 """FormosanBank translation demo: the four directional NLLB-600M models in one page."""
+# ruff: noqa: I001  (spaces must be imported before torch)
 
 from __future__ import annotations
 
 import os
 import sys
-import threading
 import unicodedata
 from pathlib import Path
 
+import spaces  # before torch: ZeroGPU patches CUDA at import
 import gradio as gr
 import torch
 from huggingface_hub import snapshot_download
@@ -62,27 +63,35 @@ sys.path.insert(0, _helpers)
 from formosan_mt_inference import normalize_formosan, restore_chinese_punctuation  # noqa: E402
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-torch.set_num_threads(os.cpu_count() or 2)
-_loaded: dict[str, tuple] = {}
-_lock = threading.Lock()
-
-
-def load(direction: str):
-    with _lock:
-        if direction not in _loaded:
-            tokenizer = NllbTokenizer.from_pretrained(MODELS[direction], use_fast=False)
-            model = AutoModelForSeq2SeqLM.from_pretrained(MODELS[direction]).to(DEVICE).eval()
-            _loaded[direction] = (tokenizer, model)
-        return _loaded[direction]
+# Loaded once at startup; on ZeroGPU the weights move to the GPU on the first request.
+LOADED = {
+    direction: (
+        NllbTokenizer.from_pretrained(repo, use_fast=False),
+        AutoModelForSeq2SeqLM.from_pretrained(repo).to(DEVICE).eval(),
+    )
+    for direction, repo in MODELS.items()
+}
 
 
 def clean(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-def translate(text: str, direction_label: str, language: str, dialect: str, beams: int):
+@spaces.GPU(duration=60)
+def translate(text: str, direction_label: str, language: str, dialect: str, beams: int) -> str:
+    """Translate text line by line between a Formosan language and English or Traditional Chinese.
+
+    Args:
+        text: One sentence per line, at most 32 lines.
+        direction_label: One of the Direction choices, e.g. "Formosan → English".
+        language: The Formosan language, e.g. "Amis".
+        dialect: A dialect of that language, or "Any".
+        beams: Beam size from 1 to 6.
+    """
     direction = DIRECTIONS[direction_label]
-    code, _ = LANGUAGES[language]
+    if language not in LANGUAGES:
+        raise gr.Error(f"Unknown language: {language}")
+    code, known_dialects = LANGUAGES[language]
     lines = [clean(line) for line in (text or "").splitlines()]
     todo = [i for i, line in enumerate(lines) if line]
     if not todo:
@@ -96,9 +105,9 @@ def translate(text: str, direction_label: str, language: str, dialect: str, beam
             sources = [normalize_formosan(s, code) for s in sources]
         except ValueError as error:
             raise gr.Error(str(error)) from error
-    tokenizer, model = load(direction)
+    tokenizer, model = LOADED[direction]
     dialect_tag = "<dialect_default>"
-    if dialect != ANY_DIALECT:
+    if dialect in known_dialects:
         candidate = f"<dialect_{dialect.lower()}>"
         if tokenizer.convert_tokens_to_ids(candidate) != tokenizer.unk_token_id:
             dialect_tag = candidate
@@ -167,7 +176,10 @@ with gr.Blocks(title="Formosan Translation", theme=THEME, css=CSS) as demo:
     with gr.Row():
         direction = gr.Radio(list(DIRECTIONS), value="Formosan → English", label="Direction", scale=3)
         language = gr.Dropdown(list(LANGUAGES), value="Amis", label="Formosan language", scale=2)
-        dialect = gr.Dropdown([ANY_DIALECT, *LANGUAGES["Amis"][1]], value=ANY_DIALECT, label="Dialect", scale=1)
+        # API callers set language and dialect together without the change event that
+        # refreshes the choices, so any value is accepted and unknown ones mean "Any".
+        dialect = gr.Dropdown([ANY_DIALECT, *LANGUAGES["Amis"][1]], value=ANY_DIALECT, label="Dialect", scale=1,
+                              allow_custom_value=True)
     with gr.Row(equal_height=True):
         source = gr.Textbox(lines=6, label="Input", placeholder="Type Formosan text, one sentence per line")
         target = gr.Textbox(lines=6, label="Translation", interactive=False, show_copy_button=True)
