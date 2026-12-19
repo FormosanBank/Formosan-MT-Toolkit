@@ -77,7 +77,8 @@ def clean(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-@spaces.GPU(duration=60)
+# Quota is charged for the declared duration; 32 lines at beam 6 take a few seconds.
+@spaces.GPU(duration=15)
 def translate(text: str, direction_label: str, language: str, dialect: str, beams: int) -> str:
     """Translate text line by line between a Formosan language and English or Traditional Chinese.
 
