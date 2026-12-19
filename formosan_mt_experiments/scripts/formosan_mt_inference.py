@@ -8,7 +8,9 @@ import re
 import sys
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+# absolute(), not resolve(): the Hugging Face cache links each file to a blob
+# elsewhere, and the packaged profile sits next to the link.
+SCRIPT_DIR = Path(__file__).absolute().parent
 PROJECT_ROOT = SCRIPT_DIR.parents[1]
 LOCAL_SCRIPTS = PROJECT_ROOT / "scripts" / "local"
 if LOCAL_SCRIPTS.is_dir():
