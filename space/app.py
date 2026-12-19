@@ -62,23 +62,29 @@ if not Path(_helpers).is_dir():
 sys.path.insert(0, _helpers)
 from formosan_mt_inference import normalize_formosan, restore_chinese_punctuation  # noqa: E402
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-# Loaded once at startup; on ZeroGPU the weights move to the GPU on the first request.
+# Translation runs on the Space's CPU. On ZeroGPU every GPU call counts against the caller's
+# daily quota, and visitors who are not logged in to Hugging Face get only a few runs a day,
+# so the models never touch the GPU. ZeroGPU still requires one decorated function.
+DEVICE = "cpu"
 LOADED = {
     direction: (
         NllbTokenizer.from_pretrained(repo, use_fast=False),
-        AutoModelForSeq2SeqLM.from_pretrained(repo).to(DEVICE).eval(),
+        AutoModelForSeq2SeqLM.from_pretrained(repo).eval(),
     )
     for direction, repo in MODELS.items()
 }
+print(f"CPU threads available: {torch.get_num_threads()}, cores: {os.cpu_count()}", flush=True)
+
+
+@spaces.GPU(duration=1)
+def _zerogpu_placeholder() -> None:
+    """Never called; ZeroGPU Spaces must define at least one GPU function."""
 
 
 def clean(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
-# Quota is charged for the declared duration; 32 lines at beam 6 take a few seconds.
-@spaces.GPU(duration=15)
 def translate(text: str, direction_label: str, language: str, dialect: str, beams: int) -> str:
     """Translate text line by line between a Formosan language and English or Traditional Chinese.
 
