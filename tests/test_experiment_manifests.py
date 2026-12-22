@@ -15,6 +15,7 @@ from experiment_config import (
 )
 from publish_huggingface_models import (
     DIRECTIONS,
+    dialect_section,
     nllb_usage,
     public_metrics,
     render_card,
@@ -403,6 +404,20 @@ class ExperimentManifestTests(unittest.TestCase):
         self.assertEqual(output["model"], "FormosanBank/model")
         self.assertEqual(output["profile"]["path"], "training_profile.json")
         self.assertEqual(metrics["input"], "/projects/private.csv")
+
+    def test_card_compares_dialects_only_for_languages_with_several(self) -> None:
+        def scores(value: float) -> dict:
+            return {
+                key: {"samples": 40, "chrF++": value}
+                for key in ("ami/Coastal", "ami/Malan", "ami/unknown", "tsu/Tsou")
+            }
+
+        metrics = {"by_dialect": scores(20.0), "by_metadata_mode": {"oracle": {"by_dialect": scores(30.0)}}}
+        section = dialect_section(metrics, "chrF++")
+        self.assertIn("| Amis (`ami`) | `malan` | 40 | 20.0 | 30.0 |", section)
+        self.assertNotIn("unknown", section)
+        self.assertNotIn("tsou", section)
+        self.assertEqual(dialect_section({"by_dialect": scores(20.0)}, "chrF++"), "")
 
     def test_submission_graph_records_available_evaluations(self) -> None:
         job_ids = {

@@ -221,6 +221,35 @@ def metric_cells(values: dict) -> str:
     return " | ".join(f"{values[name]:.2f}" for name in METRIC_NAMES)
 
 
+def dialect_section(metrics: dict, headline: str) -> str:
+    """Compare scores with and without the dialect in the prompt, for languages that have several."""
+    named = (metrics.get("by_metadata_mode") or {}).get("oracle", {}).get("by_dialect", {})
+    dialects: dict[str, list[str]] = {}
+    for key in sorted(named):
+        code, dialect = key.split("/", 1)
+        if dialect not in {"unknown", "default"}:
+            dialects.setdefault(code, []).append(dialect)
+    rows = "\n".join(
+        f"| {LANG_CODE_TO_CANON[code].title()} (`{code}`) | `{dialect.lower()}` | "
+        f"{named[f'{code}/{dialect}']['samples']:,} | "
+        f"{metrics['by_dialect'][f'{code}/{dialect}'][headline]:.1f} | {named[f'{code}/{dialect}'][headline]:.1f} |"
+        for code, names in dialects.items()
+        if len(names) > 1
+        for dialect in names
+    )
+    if not rows:
+        return ""
+    return f"""
+### Scores by dialect
+
+{headline} when the prompt uses `default` and when it names the dialect.
+
+| Language | Dialect | Test sentences | `default` | Dialect named |
+|---|---|---:|---:|---:|
+{rows}
+"""
+
+
 def render_card(
     *,
     spec: Direction,
@@ -326,6 +355,12 @@ Stratified bootstrap, {confidence['samples']:,} samples, 95% confidence.
 """
     elif confidence.get("status") == "skipped":
         confidence_table = "\nBootstrap confidence intervals were not requested for this release.\n"
+    dialect_note = (
+        "Use `default` when the dialect is unknown."
+        if spec.code.startswith("f2")
+        else "**Name the dialect** for a language that has several. With `default` the model\n"
+        "has to guess which one you want, and the output is often in another dialect."
+    )
     model_name = repo_id.split("/", 1)[-1]
     return f"""---
 license: cc-by-nc-4.0
@@ -391,7 +426,7 @@ The model extends NLLB with a {tokenizer_note} and takes explicit direction,
 source-language and dialect tags. Training samples languages with temperature
 alpha {sampling_alpha:g}, so small languages are seen more often than their
 share of the data. Dialect tags are dropped {dialect_dropout:.0%} of the time,
-so `default` works when the dialect is unknown. The weights are public. The
+so `default` is accepted when the dialect is unknown. The weights are public. The
 training corpus is available to FormosanBank members through the
 access-controlled
 [`FormosanBank/formosan-mt-private`](https://huggingface.co/datasets/FormosanBank/formosan-mt-private)
@@ -426,8 +461,7 @@ dataset.
 {usage}
 
 The direction, source-language, and dialect tags are part of the training
-contract. Use `default` when dialect metadata is unavailable. This model does
-not use domain or repository tags.
+contract. {dialect_note} This model does not use domain or repository tags.
 
 ## Evaluation
 
@@ -464,7 +498,7 @@ Metric signatures:
 | Language | Test sentences | {metric_header(headline)} |
 |---|---:|---:|---:|---:|---:|
 {by_language}
-
+{dialect_section(metrics, headline)}
 The corpus gate applies `{human_split or 'the recorded target-specific split'}`
 to deduplicated human pairs within each language and source where capacity
 permits. Synthetic pivots are appended to training after that split. Evaluation
