@@ -13,6 +13,18 @@ training, and creates source-balanced hard evaluation splits from human
 sentence references. Validated DeepL pivots expand training only; synthetic
 rows never enter validation or test.
 
+The released models, one per direction, are on Hugging Face with their test scores. Try them in the
+[demo](https://huggingface.co/spaces/hunterschep/formosan-mt).
+
+| Direction | Model |
+|---|---|
+| Formosan to English | [nllb200-formosan-en-spm8k](https://huggingface.co/FormosanBank/nllb200-formosan-en-spm8k) |
+| English to Formosan | [nllb200-en-formosan-spm8k](https://huggingface.co/FormosanBank/nllb200-en-formosan-spm8k) |
+| Formosan to Chinese | [nllb200-formosan-zh-spm8k](https://huggingface.co/FormosanBank/nllb200-formosan-zh-spm8k) |
+| Chinese to Formosan | [nllb200-zh-formosan-spm8k](https://huggingface.co/FormosanBank/nllb200-zh-formosan-spm8k) |
+
+The public corpus is [`FormosanBank/formosan-mt`](https://huggingface.co/datasets/FormosanBank/formosan-mt).
+
 ## Quick Start
 
 ```bash
@@ -230,6 +242,8 @@ defaults. See [Experiment Training](formosan_mt_experiments/README.md).
 
 Corpus rows, downloaded XML, credentials, paid caches, private repository
 inventories, model files, and run outputs are intentionally not versioned.
+The Hugging Face Space [hunterschep/formosan-mt](https://huggingface.co/spaces/hunterschep/formosan-mt) (free ZeroGPU; the org needs a Team plan for Gradio hosting) is built from `space/`. Deploy it with `hf upload hunterschep/formosan-mt space . --repo-type space --exclude "**/__pycache__/**"` after the four models are published.
+
 Run `python scripts/check_public_release.py` before publishing. The full policy
 is in [Public Data Policy](docs/DATA_POLICY.md).
 

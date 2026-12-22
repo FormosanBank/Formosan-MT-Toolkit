@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from experiment_config import load_profile, profile_record, sha256_file
-from mt_common import CODE_TO_LID, FORMOSAN_CODES
+from mt_common import CODE_TO_LID, FORMOSAN_CODES, LANG_CODE_TO_CANON
 from mt_metrics import METRIC_NAMES, headline_metric, is_chinese_output
 
 EXPERIMENT_ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,8 @@ NLLB_REPO_STEMS = {
     "f2zh": "formosan-zh-spm8k",
     "zh2f": "zh-formosan-spm8k",
 }
+
+SPACE_URL = "https://huggingface.co/spaces/hunterschep/formosan-mt"
 
 NLLB_REPO_PREFIXES = {
     "nllb-600m": "nllb200",
@@ -121,12 +123,22 @@ def nllb_usage(spec: Direction) -> str:
         target_lid = "NLLB_LIDS[lang_code]"
         prefix = f"<to_{{lang_code}}> <src_{major_tag}>"
     restores_punctuation = is_chinese_output(spec.code)
-    normalization_import = (
-        "from formosan_mt_inference import normalize_formosan"
-        + (", restore_chinese_punctuation" if restores_punctuation else "")
-        + "\n"
+    helper_names = "normalize_formosan" + (
+        ", restore_chinese_punctuation" if restores_punctuation else ""
+    )
+    # The input normalizer ships as a module in the model repo.
+    helper_import = (
+        "\n# Formosan input is normalized with the helper shipped in this repo.\n"
+        "sys.path.insert(0, snapshot_download(model_id, allow_patterns=[\"*.py\", "
+        "\"mt_standardization_profile.json\"]))\n"
+        f"from formosan_mt_inference import {helper_names}  # noqa: E402\n\n"
         if spec.code.startswith("f2")
         else ""
+    )
+    header_imports = (
+        "import sys\n\nimport torch\nfrom huggingface_hub import snapshot_download\n"
+        if spec.code.startswith("f2")
+        else "import torch\n"
     )
     decoded = "tokenizer.batch_decode(output, skip_special_tokens=True)[0]"
     if restores_punctuation:
@@ -137,12 +149,10 @@ def nllb_usage(spec: Direction) -> str:
         else ""
     )
     return f"""```python
-import torch
-from transformers import AutoModelForSeq2SeqLM, NllbTokenizer
-{normalization_import}
+{header_imports}from transformers import AutoModelForSeq2SeqLM, NllbTokenizer
 
 model_id = "REPLACE_MODEL_ID"
-tokenizer = NllbTokenizer.from_pretrained(model_id, use_fast=False)
+{helper_import}tokenizer = NllbTokenizer.from_pretrained(model_id, use_fast=False)
 model = AutoModelForSeq2SeqLM.from_pretrained(model_id)
 model.to("cuda" if torch.cuda.is_available() else "cpu")
 NLLB_LIDS = {NLLB_LIDS!r}
@@ -194,6 +204,15 @@ def corpus_release_id(corpus: dict) -> str | None:
         return None
 
 
+def model_name_prefix(repo_id: str) -> str:
+    """Return `org/nllb200` from `org/nllb200-formosan-en-spm8k`."""
+    org, name = repo_id.split("/", 1)
+    for stem in NLLB_REPO_STEMS.values():
+        if name.endswith(f"-{stem}"):
+            return f"{org}/{name.removesuffix(f'-{stem}')}"
+    raise ValueError(f"Unexpected model repo name: {repo_id}")
+
+
 def metric_header(headline: str) -> str:
     return " | ".join(f"{name} (headline)" if name == headline else name for name in METRIC_NAMES)
 
@@ -216,7 +235,7 @@ def render_card(
     corpus = corpus_record(manifest, spec.target_lang)
     usage = nllb_usage(spec).replace("REPLACE_MODEL_ID", repo_id)
     by_language = "\n".join(
-        f"| `{code}` | {metrics['by_language'][code]['samples']:,} | "
+        f"| {LANG_CODE_TO_CANON[code].title()} (`{code}`) | {metrics['by_language'][code]['samples']:,} | "
         f"{metric_cells(metrics['by_language'][code])} |"
         for code in FORMOSAN_CODES
         if code in metrics.get("by_language", {})
@@ -241,7 +260,21 @@ def render_card(
     )
     base = profile["base_model"]["name"]
     base_revision = profile["base_model"]["revision"]
-    tokenizer_note = "Formosan-aware 8k SentencePiece extension"
+    tokenizer_note = "Formosan-aware 8k SentencePiece vocabulary extension"
+    prefix = model_name_prefix(repo_id)
+    companion_ids = {
+        other.code: f"{prefix}-{NLLB_REPO_STEMS[other.code]}"
+        for other in DIRECTIONS.values()
+    }
+    companions = "\n".join(
+        f"| {other.title} | **this model** |"
+        if other.code == spec.code
+        else f"| {other.title} | [`{companion_ids[other.code]}`](https://huggingface.co/{companion_ids[other.code]}) |"
+        for other in DIRECTIONS.values()
+    )
+    language_names = ", ".join(
+        f"{LANG_CODE_TO_CANON[code].title()} (`{code}`)" for code in FORMOSAN_CODES
+    )
     languages = (*FORMOSAN_CODES, "en" if spec.target_lang == "english" else "zh")
     language_yaml = "\n".join(f"- {code}" for code in languages)
     headline_mode = metrics.get("headline_metadata_mode", "default")
@@ -337,24 +370,32 @@ model-index:
 
 # {model_name}
 
-**Direction:** {spec.title}<br>
-**Base model:** [`{base}`](https://huggingface.co/{base})<br>
-**Model variant:** `{profile['model_variant']}`<br>
-**Recipe:** `{profile['recipe_id']}`<br>
-**Release:** `{run_stamp}`, validation-selected step {metadata['step']:,}
+Translates **{spec.title.replace("Formosan", "15 Formosan languages", 1)}**.
+Fine-tuned from [`{base}`](https://huggingface.co/{base}) by
+[FormosanBank](https://huggingface.co/FormosanBank) on human translations
+from FormosanBank, plus synthetic pivot pairs used only for training.
 
-This is a directional model for 15 Formosan languages. It uses the
-`private_no_bible` leakage-controlled corpus, {tokenizer_note}, and explicit
-direction, source-language, and dialect controls. It does not infer or encode
-domains from repository or path names. Training uses language-temperature
-sampling with alpha {sampling_alpha:g}; sentence rows have weight 1.0 and
-explicit lexical rows, when present, have weight {lexical_weight:g}. Dialect
-tags use {dialect_dropout:.0%} dropout so `default` is a normal inference
-condition. Synthetic pivot rows are train-only. The model weights are public.
-The training corpus is distributed separately to
-authorized FormosanBank members through the access-controlled
+**Try it:** the [Formosan translation demo]({SPACE_URL}) runs this model and
+its three companions in one page.
+
+| Direction | Model |
+|---|---|
+{companions}
+
+Languages: {language_names}.
+
+**Release:** `{run_stamp}`, recipe `{profile['recipe_id']}`, checkpoint chosen
+on validation at step {metadata['step']:,}.
+
+The model extends NLLB with a {tokenizer_note} and takes explicit direction,
+source-language and dialect tags. Training samples languages with temperature
+alpha {sampling_alpha:g}, so small languages are seen more often than their
+share of the data. Dialect tags are dropped {dialect_dropout:.0%} of the time,
+so `default` works when the dialect is unknown. The weights are public. The
+training corpus is available to FormosanBank members through the
+access-controlled
 [`FormosanBank/formosan-mt-private`](https://huggingface.co/datasets/FormosanBank/formosan-mt-private)
-dataset and is not included with the weights.
+dataset.
 
 ## Model details
 
@@ -420,7 +461,7 @@ Metric signatures:
 - chrF2: `{global_metrics['signatures']['chrF2']}`
 - TER: `{global_metrics['signatures']['TER']}`
 
-| Language | Samples | {metric_header(headline)} |
+| Language | Test sentences | {metric_header(headline)} |
 |---|---:|---:|---:|---:|---:|
 {by_language}
 
@@ -431,12 +472,14 @@ is sentence-only and contains no lexical or synthetic rows. Standard-tier
 Formosan text is normalized with `{profile['mt_standardization']['id']}`.
 The release requires zero exact, skeleton, one-edit, or configured high
 character n-gram train/evaluation conflicts. Document overlap is diagnostic.
-This release passed all leakage gates: exact
-{corpus_validation['exact_overlap']}, skeleton
-{corpus_validation['skeleton_overlap']}, one-edit
-{corpus_validation['one_edit_conflicts']}, character n-gram
-{corpus_validation['character_ngram_conflicts']}. Document overlap:
-{corpus_validation['document_overlap']}.
+
+| Leakage check | Train/evaluation conflicts |
+|---|---:|
+| Exact | {corpus_validation['exact_overlap']:,} |
+| Skeleton | {corpus_validation['skeleton_overlap']:,} |
+| One edit | {corpus_validation['one_edit_conflicts']:,} |
+| Character n-gram | {corpus_validation['character_ngram_conflicts']:,} |
+| Document overlap (diagnostic) | {corpus_validation['document_overlap']:,} |
 
 See `eval/metrics.json` for sacreBLEU signatures, per-language, source-corpus,
 dialect, and length diagnostics. `publication.json` records the corpus,
@@ -450,7 +493,7 @@ generation contract shown above.
 
 ## Limitations
 
-Outputs require knowledgeable speaker review. Aggregate metrics hide large
+Outputs require review by someone who knows the language. Aggregate metrics hide large
 differences among languages and source collections. This model is not suitable
 for authoritative, medical, legal, or safety-critical translation.
 """

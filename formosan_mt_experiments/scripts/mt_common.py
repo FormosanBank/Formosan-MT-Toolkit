@@ -39,8 +39,6 @@ LANG_CODE_TO_CANON = {
     "xsy": "saisiyat",
 }
 
-CANON_TO_LANG_CODE = {v: k for k, v in LANG_CODE_TO_CANON.items()}
-
 FORMOSAN_CODES = tuple(sorted(LANG_CODE_TO_CANON))
 
 CODE_TO_LID = {
