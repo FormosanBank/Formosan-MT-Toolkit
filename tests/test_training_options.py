@@ -11,9 +11,10 @@ from experiment_config import (
     MILMMT_PROFILE,
     NLLB_1_3B_PROFILE,
     NLLB_3_3B_PROFILE,
+    NLLB_DIALECT_PROFILE,
     load_profile,
 )
-from mt_common import row_type_sampling_probs, single_word_mask
+from mt_common import dialect_balanced_probs, row_type_sampling_probs, single_word_mask
 from setup_formosan_nllb200 import realign_embeddings
 from test_target_characters import FakeModel, FakeTokenizer
 from training_state import build_scheduler
@@ -78,6 +79,21 @@ class ProfileOptionTests(unittest.TestCase):
     def test_invalid_single_word_weight_is_rejected(self) -> None:
         self.assert_rejected(lambda p: p["training_defaults"].update(single_word_row_sampling_weight=0))
 
+    def test_dialect_profile_differs_from_the_baseline_only_in_dialect_handling(self) -> None:
+        baseline, dialect = load_profile(DEFAULT_PROFILE), load_profile(NLLB_DIALECT_PROFILE)
+        self.assertNotEqual(baseline["recipe_id"], dialect["recipe_id"])
+        changed = {
+            key
+            for key in dialect["training_defaults"]
+            if dialect["training_defaults"][key] != baseline["training_defaults"].get(key)
+        }
+        self.assertEqual(changed, {"dialect_sampling_alpha", "dialect_tag_dropout", "validation_metadata_mode"})
+        for section in ("splits", "tokenizer", "base_model", "mt_standardization"):
+            self.assertEqual(baseline[section], dialect[section])
+
+    def test_invalid_dialect_alpha_is_rejected(self) -> None:
+        self.assert_rejected(lambda p: p["training_defaults"].update(dialect_sampling_alpha=1.5))
+
     def test_missing_language_code_source_is_rejected(self) -> None:
         self.assert_rejected(lambda p: p["tokenizer"].pop("language_code_init_from"))
 
@@ -106,6 +122,21 @@ class SingleWordWeightTests(unittest.TestCase):
             row_type_sampling_probs(self.TYPES, 0.25, self.TEXTS, 0.0)
         with self.assertRaisesRegex(ValueError, "match"):
             row_type_sampling_probs(self.TYPES, 0.25, self.TEXTS[:2], 0.5)
+
+
+class DialectBalanceTests(unittest.TestCase):
+    def test_alpha_one_changes_nothing(self) -> None:
+        self.assertEqual(dialect_balanced_probs([0.5, 0.3, 0.2], ["a", "a", "b"], 1.0), [0.5, 0.3, 0.2])
+
+    def test_dialect_shares_follow_the_exponent_and_rows_keep_their_ratio(self) -> None:
+        balanced = dialect_balanced_probs([0.6, 0.2, 0.2], ["a", "a", "b"], 0.5)
+        self.assertAlmostEqual(sum(balanced), 1.0)
+        self.assertAlmostEqual((balanced[0] + balanced[1]) / balanced[2], 2.0)  # (0.8 / 0.2) ** 0.5
+        self.assertAlmostEqual(balanced[0] / balanced[1], 3.0)
+
+    def test_invalid_alpha_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            dialect_balanced_probs([1.0], ["a"], 2.0)
 
 
 class LanguageCodeSourceTests(unittest.TestCase):

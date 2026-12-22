@@ -79,16 +79,17 @@ contract and Slurm launchers do not accept this tier yet.
 
 ## Profiles
 
-Three pinned profiles use the same NLLB corpus, tokenizer, sampling,
-validation, and generation contracts:
+These pinned profiles use the same NLLB corpus, tokenizer, and generation
+contracts:
 
 | Profile | Official base | Microbatch / accumulation | Default GPU constraint |
 |---|---|---:|---|
 | `default_experiment.json` | distilled 600M | 32 / 2 | 40GB, 80GB, or 144GB |
+| `nllb_600m_dialect_experiment.json` | distilled 600M | 32 / 2 | 80GB or 144GB |
 | `nllb_1_3b_experiment.json` | 1.3B | 16 / 4 | 80GB or 144GB |
 | `nllb_3_3b_experiment.json` | 3.3B | 8 / 8 | 144GB |
 
-All three use 300,000 maximum updates, effective batch 64, 384-token source
+All use 300,000 maximum updates, effective batch 64, 384-token source
 and target limits, learning rate `2e-5`, and validation chrF2 checkpoint
 selection. The larger profiles enable gradient checkpointing. The 3.3B
 checkpoint is the official model commonly shortened to "NLLB 3B."
@@ -100,6 +101,33 @@ back before scoring, `f2zh` reports chrF2 as its headline, and the last five
 evaluation checkpoints are kept for averaging. Training data, sampling, and
 optimization are unchanged. v9 and v10 scores are not directly comparable;
 score both systems on the same test rows with the same post-processing.
+
+### Dialects
+
+Atayal, Rukai, Bunun, Seediq, Amis, Paiwan, and Puyuma have four to six
+labeled dialects each. When a model writes one of them and the prompt says
+`<dialect_default>`, it has to guess the dialect, usually the largest one, and
+is then scored against another. On 100 test sentences per dialect, naming the
+right dialect raised v10 BLEU from 7.5 to 12.5 for `en2f` and from 9.1 to 12.2
+for `zh2f`; naming a wrong one lowered it to about 6.
+
+`nllb_600m_dialect_experiment.json` (recipe v11) is for the two directions that
+write Formosan. It changes three settings from v10:
+
+- `dialect_sampling_alpha` 0.5: within a language, a dialect is drawn in
+  proportion to its share^0.5, so small dialects are seen more often.
+- `dialect_tag_dropout` 0.1 instead of 0.25.
+- `validation_metadata_mode` `oracle`: checkpoints are chosen with the dialect
+  named, which is how the model should be used.
+
+It reports scores with and without the dialect. Train only those directions:
+
+```bash
+PROFILE="$EXP_DIR/configs/nllb_600m_dialect_experiment.json" \
+TRAIN_DIRECTIONS="en2f zh2f" \
+CORPUS_NAME=public_no_bible RUN_STAMP=$(date +%Y%m%d-%H%M%S) \
+  slurm/submit_directional_experiment.sh
+```
 
 NLLB generation starts the decoder with EOS and selects the target with
 `forced_bos_token_id`. `scripts/nllb_runtime.py` owns this runtime contract.
@@ -252,7 +280,7 @@ PROFILE="$EXP_DIR/configs/nllb_3_3b_experiment.json"
 ```
 
 The launcher queues two CPU validators, the profile's model setup, four
-trainers, and a `best/` checkpoint evaluation for each trainer. NLLB has one
+trainers (`TRAIN_DIRECTIONS` picks fewer), and a `best/` checkpoint evaluation for each trainer. NLLB has one
 train-only SPM setup per target corpus (an 8k Formosan SPM merged into
 NLLB, plus every target-side character that NLLB maps to `<unk>` and that
 occurs at least `--min-char-frequency` times in training rows; new CJK
@@ -365,7 +393,9 @@ Each report contains:
 - `macro_by_source_corpus`: the unweighted average over source corpora with at
   least 30 test segments. Smaller sources stay in `by_source_corpus` but do
   not enter the average.
-- `by_language`, `by_source_corpus`, `by_dialect`, and `by_length_bin`.
+- `by_language`, `by_source_corpus`, `by_dialect` (`ami/Coastal`), and `by_length_bin`.
+- `by_metadata_mode`: the language and dialect scores for `oracle` prompts, which
+  name each row's dialect. Present when that mode is evaluated.
 - `long_sentences`: the top source-length bin (`033_plus`, over 32 tokens), with
   its segment count and 95% interval.
 - `bootstrap_95_ci`: 95% intervals, resampled within each language, for the

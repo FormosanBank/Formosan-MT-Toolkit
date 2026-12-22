@@ -83,6 +83,12 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         type=float,
         default=defaults["dialect_tag_dropout"],
     )
+    parser.add_argument(
+        "--dialect-sampling-alpha",
+        type=float,
+        default=defaults.get("dialect_sampling_alpha", 1.0),
+        help="Within a language, p(dialect) proportional to its share^alpha. 1.0 leaves sampling unchanged.",
+    )
     parser.add_argument("--label-smoothing", type=float, default=defaults["label_smoothing"])
     parser.add_argument(
         "--precision",
@@ -199,6 +205,8 @@ def parse_training_args() -> tuple[argparse.Namespace, dict]:
         raise SystemExit("--single-word-row-sampling-weight must be greater than 0.")
     if not 0.0 <= args.dialect_tag_dropout <= 1.0:
         raise SystemExit("--dialect-tag-dropout must be between 0 and 1.")
+    if not 0.0 <= args.dialect_sampling_alpha <= 1.0:
+        raise SystemExit("--dialect-sampling-alpha must be between 0 and 1.")
     if args.batch_size <= 0 or args.grad_accum_steps <= 0:
         raise SystemExit("--batch-size and --grad-accum-steps must be positive.")
     if args.language_sampling_chunk_size <= 0:

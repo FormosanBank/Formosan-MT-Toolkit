@@ -33,7 +33,7 @@ DIRECTIONS = {
 SWAP = {"f2en": "en2f", "en2f": "f2en", "f2zh": "zh2f", "zh2f": "f2zh"}
 MAJOR = {"en": ("eng", "eng_Latn"), "zh": ("zh", "zho_Hant")}
 
-# Language: (code, dialects the models saw often enough to have their own tag).
+# Language: (code, dialects the models saw often enough to have their own tag, most training text first).
 LANGUAGES = {
     "Amis": ("ami", ["Coastal", "Xiuguluan", "Southern", "Malan", "Hengchun"]),
     "Atayal": ("tay", ["Sekolik", "Wenshui", "YilanZeaol", "Zeaol", "Wanda", "FourSeasons"]),
@@ -92,7 +92,8 @@ def translate(text: str, direction_label: str, language: str, dialect: str, beam
         text: One sentence per line, at most 32 lines.
         direction_label: One of the Direction choices, e.g. "Formosan → English".
         language: The Formosan language, e.g. "Amis".
-        dialect: A dialect of that language, or "Any".
+        dialect: A dialect of that language, or "Any". Name one when translating into Formosan:
+            without it the model has to guess which one you want.
         beams: Beam size from 1 to 6.
     """
     direction = DIRECTIONS[direction_label]
@@ -137,9 +138,12 @@ def translate(text: str, direction_label: str, language: str, dialect: str, beam
     return "\n".join(lines)
 
 
-def dialects_for(language: str):
-    choices = [ANY_DIALECT, *LANGUAGES[language][1]]
-    return gr.update(choices=choices, value=ANY_DIALECT, visible=len(choices) > 1)
+def dialects_for(language: str, direction_label: str):
+    """Preselect a dialect when the model writes Formosan; when it reads Formosan, "Any" is fine."""
+    known = LANGUAGES[language][1]
+    writes_formosan = not DIRECTIONS[direction_label].startswith("f2")
+    return gr.update(choices=[ANY_DIALECT, *known], value=known[0] if known and writes_formosan else ANY_DIALECT,
+                     visible=bool(known))
 
 
 def swap(direction_label: str, source: str, target: str):
@@ -154,12 +158,12 @@ def placeholder(direction_label: str):
 
 
 EXAMPLES = [
-    ["Pa'araw cingra to demak nira.", "Formosan → English", "Amis"],
-    ["There are many beetles in the forest.", "English → Formosan", "Seediq / Truku"],
-    ["Where are you going today?", "English → Formosan", "Paiwan"],
-    ["他回家了。", "中文 → Formosan", "Amis"],
-    ["我們明天一起去山上。", "中文 → Formosan", "Atayal"],
-    ["abonai aravac a sapoi.", "Formosan → 中文", "Paiwan"],
+    ["Pa'araw cingra to demak nira.", "Formosan → English", "Amis", ANY_DIALECT],
+    ["There are many beetles in the forest.", "English → Formosan", "Seediq / Truku", "Truku"],
+    ["Where are you going today?", "English → Formosan", "Paiwan", "Northern"],
+    ["他回家了。", "中文 → Formosan", "Amis", "Coastal"],
+    ["我們明天一起去山上。", "中文 → Formosan", "Atayal", "Sekolik"],
+    ["abonai aravac a sapoi.", "Formosan → 中文", "Paiwan", ANY_DIALECT],
 ]
 
 CSS = """
@@ -186,6 +190,7 @@ with gr.Blocks(title="Formosan Translation", theme=THEME, css=CSS) as demo:
         # API callers set language and dialect together without the change event that
         # refreshes the choices, so any value is accepted and unknown ones mean "Any".
         dialect = gr.Dropdown([ANY_DIALECT, *LANGUAGES["Amis"][1]], value=ANY_DIALECT, label="Dialect", scale=1,
+                              info="Choose one when translating into Formosan",
                               allow_custom_value=True)
     with gr.Row(equal_height=True):
         source = gr.Textbox(lines=6, label="Input", placeholder="Type Formosan text, one sentence per line")
@@ -196,7 +201,7 @@ with gr.Blocks(title="Formosan Translation", theme=THEME, css=CSS) as demo:
         run = gr.Button("Translate", variant="primary", elem_id="translate", scale=3)
     with gr.Accordion("Options", open=False):
         beams = gr.Slider(1, 6, value=4, step=1, label="Beam size (higher is slower and usually better)")
-    gr.Examples(EXAMPLES, [source, direction, language], label="Examples")
+    gr.Examples(EXAMPLES, [source, direction, language, dialect], label="Examples")
     gr.Markdown(
         "**About.** Four NLLB-200 600M models fine-tuned on FormosanBank parallel text, one per direction: "
         + ", ".join(f"[{d}](https://huggingface.co/{m})" for d, m in MODELS.items() if "/" in m and not Path(m).exists())
@@ -207,9 +212,12 @@ with gr.Blocks(title="Formosan Translation", theme=THEME, css=CSS) as demo:
 
     run.click(translate, [source, direction, language, dialect, beams], target, concurrency_limit=1)
     source.submit(translate, [source, direction, language, dialect, beams], target, concurrency_limit=1)
-    language.change(dialects_for, language, dialect)
+    # .input fires only for the visitor's own choices, so examples keep the dialect they set.
+    language.input(dialects_for, [language, direction], dialect)
+    direction.input(dialects_for, [language, direction], dialect)
     direction.change(placeholder, direction, source)
-    swap_button.click(swap, [direction, source, target], [direction, source, target])
+    swap_button.click(swap, [direction, source, target], [direction, source, target]).then(
+        dialects_for, [language, direction], dialect)
 
 if __name__ == "__main__":
     demo.queue(max_size=32).launch()

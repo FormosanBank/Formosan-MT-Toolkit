@@ -22,6 +22,7 @@ from split_policy import (  # noqa: E402,F401
 )
 
 DEFAULT_PROFILE = EXPERIMENT_ROOT / "configs" / "default_experiment.json"
+NLLB_DIALECT_PROFILE = EXPERIMENT_ROOT / "configs" / "nllb_600m_dialect_experiment.json"
 NLLB_1_3B_PROFILE = EXPERIMENT_ROOT / "configs" / "nllb_1_3b_experiment.json"
 NLLB_3_3B_PROFILE = EXPERIMENT_ROOT / "configs" / "nllb_3_3b_experiment.json"
 MILMMT_PROFILE = EXPERIMENT_ROOT / "configs" / "milmmt_1b_experiment.json"
@@ -150,6 +151,9 @@ def load_profile(path: Path = DEFAULT_PROFILE) -> dict[str, Any]:
         value = training.get(name)
         if not isinstance(value, (int, float)) or not 0.0 <= float(value) <= 1.0:
             raise SystemExit(f"Experiment profile has invalid {name}")
+    dialect_alpha = training.get("dialect_sampling_alpha", 1.0)
+    if not isinstance(dialect_alpha, (int, float)) or not 0.0 <= float(dialect_alpha) <= 1.0:
+        raise SystemExit("Experiment profile has invalid dialect_sampling_alpha")
     lexical_weight = training.get("lexical_row_sampling_weight")
     if not isinstance(lexical_weight, (int, float)) or not 0.0 < float(lexical_weight) <= 1.0:
         raise SystemExit("Experiment profile has invalid lexical_row_sampling_weight")

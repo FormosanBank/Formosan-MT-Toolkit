@@ -1,0 +1,101 @@
+{
+  "schema_version": 3,
+  "recipe_id": "nllb200-spm8k-directional-v11",
+  "model_family": "nllb",
+  "model_variant": "nllb-600m",
+  "corpus_pipeline_version": "formosan-mt-corpus-v3",
+  "mt_standardization": {
+    "id": "formosan-mt-standard-v3",
+    "sha256": "3c93c1abecfc68c72e3bb1d547fbe0bdebb14bb74e7a5d3c5c519bd18d34bf6f",
+    "namespace": "formosan-mt"
+  },
+  "base_model": {
+    "name": "facebook/nllb-200-distilled-600M",
+    "revision": "f8d333a098d19b4fd9a8b18f94170487ad3f821d"
+  },
+  "splits": {
+    "ratios_by_target": {
+      "english": {
+        "train": 0.70,
+        "validate": 0.10,
+        "test": 0.20
+      },
+      "chinese": {
+        "train": 0.85,
+        "validate": 0.05,
+        "test": 0.10
+      }
+    },
+    "min_test_rows": 0,
+    "min_validate_rows": 0,
+    "min_formosan_tokens": 2,
+    "min_target_tokens": 2,
+    "min_combined_tokens": 6,
+    "min_punctuated_combined_tokens": 5,
+    "max_eval_units_per_side": 384,
+    "max_eval_share_of_eligible": 0.90,
+    "min_capped_share_of_target": 0.50,
+    "source_ratio_tolerance": 0.02,
+    "ratio_basis": "deduplicated_human_pairs_by_language_and_source",
+    "synthetic_eval_policy": "train_only_after_human_split",
+    "character_ngram_jaccard_threshold": 0.95,
+    "tiers": ["in_domain_hard"],
+    "headline_tier": "in_domain_hard"
+  },
+  "tokenizer": {
+    "mode": "spm",
+    "spm_vocab_sweep": [8192],
+    "default_spm_vocab": 8192,
+    "chinese_default_spm_vocab": 8192,
+    "min_char_frequency": 3,
+    "language_code_init_from": "eng_Latn",
+    "max_dialect_tags": 200,
+    "min_dialect_frequency": 3,
+    "training_columns": ["formosan_sentence"],
+    "setup_splits": ["train"]
+  },
+  "training_defaults": {
+    "steps": 300000,
+    "batch_size": 32,
+    "grad_accum_steps": 2,
+    "effective_batch_size": 64,
+    "language_sampling_chunk_size": 8,
+    "max_length": 384,
+    "learning_rate": 0.00002,
+    "warmup_steps": 4000,
+    "weight_decay": 0.001,
+    "lr_scheduler": "constant",
+    "language_sampling_alpha": 0.5,
+    "dialect_sampling_alpha": 0.5,
+    "lexical_row_sampling_weight": 0.25,
+    "single_word_row_sampling_weight": 1.0,
+    "use_tags": true,
+    "dialect_tag_dropout": 0.1,
+    "precision": "bf16",
+    "label_smoothing": 0.1,
+    "save_interval": 0,
+    "keep_recent_checkpoints": 5,
+    "log_interval": 500,
+    "generation_eval_interval": 10000,
+    "generation_eval_samples_per_language": 128,
+    "generation_eval_batch_size": 32,
+    "validation_beam": 2,
+    "validation_metadata_mode": "oracle",
+    "best_metric": "chrF2",
+    "early_stopping_patience": 5,
+    "early_stopping_min_delta": 0.05,
+    "early_stopping_start_step": 30000
+  },
+  "generation_defaults": {
+    "beam": 4,
+    "max_length": 384,
+    "max_new_tokens": 256,
+    "min_new_tokens": 1,
+    "no_repeat_ngram_size": 0,
+    "repetition_penalty": 1.0,
+    "length_penalty": 1.0,
+    "metadata_modes": ["default", "oracle"],
+    "bootstrap_samples": 0,
+    "bootstrap_seed": 42
+  }
+}
