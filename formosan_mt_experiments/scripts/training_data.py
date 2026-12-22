@@ -11,6 +11,7 @@ import torch
 from mt_common import (
     FORMOSAN_CODES,
     bool_series,
+    dialect_balanced_probs,
     is_formosan_to_target,
     read_parallel_csv,
     row_type_sampling_probs,
@@ -130,6 +131,11 @@ def prepare_data(
                 normalized_train["formosan_sentence"],
                 args.single_word_row_sampling_weight,
             )
+            sampling_probs = dialect_balanced_probs(
+                sampling_probs,
+                normalized_train["dialect"],
+                args.dialect_sampling_alpha,
+            )
         except ValueError as exc:
             raise SystemExit(f"Cannot construct row sampling for {lang}: {exc}") from exc
         train_by_lang[lang] = {
@@ -162,6 +168,17 @@ def prepare_data(
             "validation_metadata_mode": args.validation_metadata_mode,
             "training_metadata_fallback": training_metadata_fallback,
             "dialect_tag_dropout": float(args.dialect_tag_dropout),
+            "dialect_sampling_alpha": float(args.dialect_sampling_alpha),
+            "dialect_sampling_share": {
+                lang: {
+                    str(dialect): round(float(share), 4)
+                    for dialect, share in pd.Series(info["row_sampling_probs"])
+                    .groupby(info["df"]["dialect"].astype(str))
+                    .sum()
+                    .items()
+                }
+                for lang, info in train_by_lang.items()
+            },
             "row_type_sampling": {
                 "sentence_weight": 1.0,
                 "lexical_weight": float(args.lexical_row_sampling_weight),

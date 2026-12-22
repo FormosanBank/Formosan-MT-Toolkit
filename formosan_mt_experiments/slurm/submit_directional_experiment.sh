@@ -427,10 +427,14 @@ else
   submit_milmmt_setup
 fi
 
-submit_direction english en f2en
-submit_direction english en en2f
-submit_direction chinese zh f2zh
-submit_direction chinese zh zh2f
+read -r -a train_directions <<<"${TRAIN_DIRECTIONS:-f2en en2f f2zh zh2f}"
+for direction in "${train_directions[@]}"; do
+  case "${direction}" in
+    f2en|en2f) submit_direction english en "${direction}" ;;
+    f2zh|zh2f) submit_direction chinese zh "${direction}" ;;
+    *) echo "Unsupported TRAIN_DIRECTIONS value: ${direction}" >&2; exit 1 ;;
+  esac
+done
 
 GIT_COMMIT="${GIT_COMMIT:-$(git -C "${EXP_DIR}" rev-parse HEAD 2>/dev/null || printf unknown)}"
 python -u "${EXP_DIR}/scripts/write_submission_manifest.py" \
@@ -438,6 +442,7 @@ python -u "${EXP_DIR}/scripts/write_submission_manifest.py" \
   --run-stamp "${RUN_STAMP}" \
   --git-commit "${GIT_COMMIT}" \
   --state-dir "${STATE_DIR}" \
+  --directions "${train_directions[@]}" \
   --project-data "${PROJECT_DATA}" \
   --profile "${PROFILE}" \
   --experiment-root "${EXP_DIR}" \

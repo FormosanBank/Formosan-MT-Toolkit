@@ -403,6 +403,10 @@ def score_predictions(
                 seed=bootstrap_seed,
             ),
         }
+    # Languages share dialect names such as Eastern and Southern.
+    by_dialect = predictions.assign(
+        language_dialect=predictions["lang_code"].astype(str) + "/" + predictions["dialect"].astype(str)
+    )
     return {
         "global": {"samples": len(predictions), **statistics.score()},
         "macro_by_language": macro_average(statistics, languages),
@@ -416,10 +420,20 @@ def score_predictions(
         "metadata_modes": {
             mode: {"samples": len(predictions), **values.score()} for mode, values in mode_statistics.items()
         },
+        # Scores for the other modes, such as "oracle", where the prompt names each row's dialect.
+        "by_metadata_mode": {
+            mode: {
+                "macro_by_language": macro_average(values, languages),
+                "by_language": group_scores(predictions, "lang_code", values),
+                "by_dialect": group_scores(by_dialect, "language_dialect", values),
+            }
+            for mode, values in mode_statistics.items()
+            if mode != "default"
+        },
         "bootstrap_95_ci": confidence,
         "by_language": group_scores(predictions, "lang_code", statistics),
         "by_source_corpus": group_scores(predictions, "source_corpus", statistics),
-        "by_dialect": group_scores(predictions, "dialect", statistics),
+        "by_dialect": group_scores(by_dialect, "language_dialect", statistics),
         "by_length_bin": group_scores(predictions, "length_bin", statistics),
         "long_sentences": long_sentence_report(
             statistics,

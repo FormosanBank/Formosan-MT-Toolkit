@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,11 +28,12 @@ def read_job_ids(state_dir: Path) -> dict[str, int]:
 
 def build_job_graph(
     job_ids: dict[str, int],
+    directions: Sequence[str] = DIRECTIONS,
 ) -> dict[str, Any]:
     required = {
         "validate_en",
         "validate_zh",
-        *(f"train_{direction}" for direction in DIRECTIONS),
+        *(f"train_{direction}" for direction in directions),
     }
     missing = sorted(required - job_ids.keys())
     if missing:
@@ -54,7 +56,7 @@ def build_job_graph(
     if "setup_milmmt" in job_ids:
         graph["setup"]["shared"] = job_ids["setup_milmmt"]
 
-    for direction in DIRECTIONS:
+    for direction in directions:
         evaluations = {
             checkpoint: job_ids[label]
             for checkpoint in ("best", "final")
@@ -130,7 +132,7 @@ def build_manifest(args: argparse.Namespace) -> dict[str, Any]:
         "split_policy": profile["splits"],
         "training": profile["training_defaults"],
         "generation": profile["generation_defaults"],
-        "jobs": build_job_graph(read_job_ids(args.state_dir)),
+        "jobs": build_job_graph(read_job_ids(args.state_dir), args.directions),
     }
 
 
@@ -140,6 +142,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-stamp", required=True)
     parser.add_argument("--git-commit", required=True)
     parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--directions", nargs="+", choices=DIRECTIONS, default=list(DIRECTIONS))
     parser.add_argument("--project-data", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument(

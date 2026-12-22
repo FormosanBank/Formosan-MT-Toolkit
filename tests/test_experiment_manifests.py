@@ -430,6 +430,12 @@ class ExperimentManifestTests(unittest.TestCase):
             },
         )
 
+    def test_submission_graph_covers_only_the_submitted_directions(self) -> None:
+        job_ids = {"validate_en": 1, "validate_zh": 2, "train_en2f": 3, "eval_en2f_best": 4}
+        self.assertEqual(set(build_job_graph(job_ids, ["en2f"])["directions"]), {"en2f"})
+        with self.assertRaisesRegex(ValueError, "train_f2en"):
+            build_job_graph(job_ids)
+
     def test_submission_graph_accepts_default_best_only_flight(self) -> None:
         job_ids = {"validate_en": 1, "validate_zh": 2}
         next_id = 3

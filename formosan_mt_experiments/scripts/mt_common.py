@@ -478,6 +478,28 @@ def language_sampling_probs(counts: Mapping[str, int], alpha: float) -> dict[str
     return {k: v / total for k, v in weighted.items()}
 
 
+def dialect_balanced_probs(
+    probabilities: Iterable[float],
+    dialects: Iterable[object],
+    alpha: float,
+) -> list[float]:
+    """Rebalance one language's row probabilities so p(dialect) follows share^alpha.
+
+    Rows keep their relative weights inside a dialect. ``alpha`` 1.0 changes nothing.
+    """
+    if not 0.0 <= alpha <= 1.0:
+        raise ValueError("dialect sampling alpha must be between 0 and 1")
+    probabilities, dialects = list(probabilities), list(dialects)
+    if alpha == 1.0:
+        return probabilities
+    shares: dict[object, float] = {}
+    for probability, dialect in zip(probabilities, dialects, strict=True):
+        shares[dialect] = shares.get(dialect, 0.0) + probability
+    weights = [p * math.pow(shares[d], alpha - 1.0) for p, d in zip(probabilities, dialects, strict=True)]
+    total = sum(weights)
+    return [weight / total for weight in weights]
+
+
 def single_word_mask(formosan_texts: Iterable[object]) -> list[bool]:
     """Mark rows whose Formosan text has exactly one text unit."""
     return [token_count(text) == 1 for text in formosan_texts]

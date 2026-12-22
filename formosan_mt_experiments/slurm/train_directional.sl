@@ -107,6 +107,8 @@ add_override MAX_GRAD_NORM --max-grad-norm
 add_override LANGUAGE_SAMPLING_ALPHA --language-sampling-alpha
 add_override LEXICAL_ROW_SAMPLING_WEIGHT --lexical-row-sampling-weight
 add_override SINGLE_WORD_ROW_SAMPLING_WEIGHT --single-word-row-sampling-weight
+add_override DIALECT_TAG_DROPOUT --dialect-tag-dropout
+add_override DIALECT_SAMPLING_ALPHA --dialect-sampling-alpha
 add_override SEED --seed
 add_override SAVE_INTERVAL --save-interval
 add_override KEEP_RECENT_CHECKPOINTS --keep-recent-checkpoints
