@@ -13,6 +13,18 @@ training, and creates source-balanced hard evaluation splits from human
 sentence references. Validated DeepL pivots expand training only; synthetic
 rows never enter validation or test.
 
+The released models, one per direction, are on Hugging Face with their test scores. Try them in the
+[demo](https://huggingface.co/spaces/hunterschep/formosan-mt).
+
+| Direction | Model |
+|---|---|
+| Formosan to English | [nllb200-formosan-en-spm8k](https://huggingface.co/FormosanBank/nllb200-formosan-en-spm8k) |
+| English to Formosan | [nllb200-en-formosan-spm8k](https://huggingface.co/FormosanBank/nllb200-en-formosan-spm8k) |
+| Formosan to Chinese | [nllb200-formosan-zh-spm8k](https://huggingface.co/FormosanBank/nllb200-formosan-zh-spm8k) |
+| Chinese to Formosan | [nllb200-zh-formosan-spm8k](https://huggingface.co/FormosanBank/nllb200-zh-formosan-spm8k) |
+
+The public corpus is [`FormosanBank/formosan-mt`](https://huggingface.co/datasets/FormosanBank/formosan-mt).
+
 ## Quick Start
 
 ```bash

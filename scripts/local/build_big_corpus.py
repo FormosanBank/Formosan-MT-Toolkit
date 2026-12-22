@@ -46,10 +46,6 @@ TARGET_SPECS = {
         "quality_language": "chinese",
     },
 }
-OUTPUT_NAMES = {
-    "big_corpus_en.csv",
-    "big_corpus_zh.csv",
-}
 LEGACY_OUTPUT_NAMES = {"big_corpus_combined.csv"}
 MIB = 1024**2
 GIB = 1024**3
