@@ -276,6 +276,14 @@ def render_card(
         if macro
         else ""
     )
+    named = (metrics.get("metadata_modes") or {}).get("oracle")
+    named_macro = (metrics.get("by_metadata_mode") or {}).get("oracle", {}).get("macro_by_language")
+    named_rows = f"| Hard test, dialect named | {metric_cells(named)} |\n" if named else ""
+    if named_macro:
+        named_rows += (
+            f"| Hard test, dialect named, macro average over {named_macro['groups']} languages | "
+            f"{metric_cells(named_macro)} |\n"
+        )
     validation = metadata.get("validation", {})
     selected = validation.get("generation", {}).get("global", {})
     selected_cells = metric_cells({name: selected.get(name, float("nan")) for name in METRIC_NAMES})
@@ -324,6 +332,13 @@ def render_card(
     single_word_weight = float(training.get("single_word_row_sampling_weight", 1.0))
     lr_schedule = training.get("lr_scheduler", "constant")
     dialect_dropout = float(training.get("dialect_tag_dropout", 0.0))
+    dialect_alpha = float(training.get("dialect_sampling_alpha", 1.0))
+    dialect_sampling = (
+        f"Within a language, dialects are sampled with\nalpha {dialect_alpha:g}, so small dialects are seen more often too. "
+        if dialect_alpha < 1
+        else ""
+    )
+    selection_mode = ", dialect named" if training.get("validation_metadata_mode") == "oracle" else ""
     release_id = corpus_release_id(corpus)
     release_row = (
         f"| Corpus release | `{release_id}` |\n" if release_id else ""
@@ -425,7 +440,7 @@ on validation at step {metadata['step']:,}.
 The model extends NLLB with a {tokenizer_note} and takes explicit direction,
 source-language and dialect tags. Training samples languages with temperature
 alpha {sampling_alpha:g}, so small languages are seen more often than their
-share of the data. Dialect tags are dropped {dialect_dropout:.0%} of the time,
+share of the data. {dialect_sampling}Dialect tags are dropped {dialect_dropout:.0%} of the time,
 so `default` is accepted when the dialect is unknown. The weights are public. The
 training corpus is available to FormosanBank members through the
 access-controlled
@@ -442,6 +457,7 @@ dataset.
 | Human split policy | {human_split or 'Not recorded'} |
 | Synthetic evaluation policy | `{split_policy.get('synthetic_eval_policy', 'not recorded')}` |
 | Language sampling alpha | {sampling_alpha:g} |
+| Dialect sampling alpha | {dialect_alpha:g} |
 | Sentence / lexical sampling weight | 1.0 / {lexical_weight:g} |
 | Single-word sentence row weight | {single_word_weight:g} |
 | Learning-rate schedule | {lr_schedule} |
@@ -451,7 +467,7 @@ dataset.
 | Maximum sequence length | {training['max_length']:,} |
 | Learning rate | {training['learning_rate']:.2g} |
 | Precision | `{training['precision']}` |
-| Checkpoint selection | Validation `{training['best_metric']}` |
+| Checkpoint selection | Validation `{training['best_metric']}`{selection_mode} |
 | Formosan text | `kindOf=standard`, `{profile['mt_standardization']['id']}` |
 | Corpus SHA-256 | `{corpus['sha256']}` |
 | Training profile SHA-256 | `{metrics['profile']['sha256']}` |
@@ -483,7 +499,7 @@ The headline metric for this direction is {headline}.{headline_note}
 | Scope | {metric_header(headline)} |
 |---|---:|---:|---:|---:|
 | Hard test | {metric_cells(global_metrics)} |
-{macro_row}| Selection validation | {selected_cells} |
+{macro_row}{named_rows}| Selection validation{selection_mode} | {selected_cells} |
 
 Test empty-output rate: {global_metrics.get('empty_output_rate', 0.0):.4%}.
 {confidence_table}
@@ -667,6 +683,9 @@ def prepare_direction(
         "training": {
             "language_sampling_alpha": profile["training_defaults"].get(
                 "language_sampling_alpha"
+            ),
+            "dialect_sampling_alpha": profile["training_defaults"].get(
+                "dialect_sampling_alpha"
             ),
             "lexical_row_sampling_weight": profile["training_defaults"].get(
                 "lexical_row_sampling_weight"
