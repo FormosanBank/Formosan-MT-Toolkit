@@ -336,6 +336,25 @@ class ExperimentManifestTests(unittest.TestCase):
         self.assertIn("| Formosan to English | **this model** |", card)
         self.assertIn("snapshot_download(model_id", card)
         self.assertNotIn("snapshot_download", nllb_usage(DIRECTIONS["en2f"]))
+        self.assertNotIn("dialect named", card)
+
+        profile["training_defaults"] |= {"dialect_sampling_alpha": 0.5, "validation_metadata_mode": "oracle"}
+        named = {"groups": 15, "chrF++": 31.0, "BLEU": 12.0, "chrF2": 33.0, "TER": 80.0}
+        metrics["metadata_modes"] = {"oracle": named}
+        metrics["by_metadata_mode"] = {"oracle": {"macro_by_language": named}}
+        card = render_card(
+            spec=DIRECTIONS["en2f"],
+            repo_id="FormosanBank/nllb200-en-formosan-spm8k",
+            profile=profile,
+            metrics=metrics,
+            metadata=metadata,
+            manifest=manifest,
+            run_stamp="20260809-210523",
+        )
+        self.assertIn("Dialect sampling alpha | 0.5", card)
+        self.assertIn("| Hard test, dialect named | 31.00 | 12.00 | 33.00 | 80.00 |", card)
+        self.assertIn("dialect named, macro average over 15 languages", card)
+        self.assertIn("Selection validation, dialect named", card)
 
     def test_inference_helper_finds_its_profile_through_cache_symlinks(self) -> None:
         sources = {

@@ -120,7 +120,19 @@ write Formosan. It changes three settings from v10:
 - `validation_metadata_mode` `oracle`: checkpoints are chosen with the dialect
   named, which is how the model should be used.
 
-It reports scores with and without the dialect. Train only those directions:
+It reports scores with and without the dialect. On the full test sets, v10 to
+v11 with the dialect named:
+
+| Direction | BLEU | chrF++ | Published recipe |
+|---|---:|---:|---|
+| `en2f` | 12.6 to 13.2 | 38.0 to 38.6 | v11 |
+| `zh2f` | 17.2 to 16.8 | 42.7 to 42.2 | v10 |
+
+v11 helps most small dialects in both directions and costs some of the largest
+ones (Nanwang Puyuma, Wutai Rukai, Junqun Bunun). For `zh2f`, where the largest
+dialects hold most of the data, the loss is bigger than the gain.
+
+Train only those directions:
 
 ```bash
 PROFILE="$EXP_DIR/configs/nllb_600m_dialect_experiment.json" \
